@@ -74,6 +74,24 @@ def health_check():
         "timestamp": datetime.utcnow(),
     }
 
+@app.get("/seed-demo", tags=["demo"])
+@app.post("/seed-demo", tags=["demo"])
+def seed_demo():
+    """Seed or reset the database with full prototype demo data."""
+    try:
+        from seed_db import reset_demo_data
+        reset_demo_data()
+        return {
+            "status": "success",
+            "message": "Demo data populated successfully!",
+            "timestamp": datetime.utcnow()
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": str(e)
+        }
+
 # Include routers (mount under /api/v1 and root for frontend compatibility)
 for pfx in [settings.API_V1_STR, ""]:
     app.include_router(ingestion.router, prefix=pfx)
