@@ -21,7 +21,7 @@ def _get_engine():
 
     engine = create_engine(
         db_url,
-        echo=settings.DEBUG,
+        echo=False,
         connect_args=connect_args,
         pool_pre_ping=True if not db_url.startswith("sqlite") else False,
     )

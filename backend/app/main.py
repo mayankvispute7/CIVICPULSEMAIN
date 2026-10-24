@@ -38,10 +38,31 @@ if settings.CORS_ORIGINS:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://.*\.vercel\.app$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+@app.get("/", tags=["root"])
+def root():
+    """Root endpoint for status check and navigation."""
+    return {
+        "message": "CivicPulse API is running",
+        "status": "online",
+        "docs": "/docs",
+        "health": "/health",
+        "version": "1.0.0",
+    }
+
+@app.get("/metrics", tags=["root"])
+def metrics():
+    """Basic service health and metrics endpoint."""
+    return {
+        "status": "healthy",
+        "version": "1.0.0",
+        "timestamp": datetime.utcnow(),
+    }
 
 @app.get("/health", response_model=HealthResponse, tags=["health"])
 def health_check():
