@@ -73,20 +73,32 @@ class ClusteringService:
             except Exception as e:
                 logger.warning(f"TF-IDF failed: {e}")
 
-        # 2. Build Distance Matrix based on Relationship Score
+        # 2. Build Distance Matrix based on Relationship Score (pre-filtered by bounding box)
         N = len(complaints)
-        distance_matrix = np.zeros((N, N))
+        distance_matrix = np.ones((N, N))
+        np.fill_diagonal(distance_matrix, 0.0)
         pairwise_evidence = {}
 
+        # Precompute coarse degree bounds for 2 * spatial_eps (~111km/deg lat)
+        lat_deg_eps = (spatial_eps * 2.0) / 111000.0 + 0.001
+        lon_deg_eps = (spatial_eps * 2.0) / 95000.0 + 0.001
+        lats = [float(c.latitude) for c in complaints]
+        lons = [float(c.longitude) for c in complaints]
+
         for i in range(N):
+            lat_i = lats[i]
+            lon_i = lons[i]
             for j in range(i + 1, N):
+                if abs(lat_i - lats[j]) > lat_deg_eps or abs(lon_i - lons[j]) > lon_deg_eps:
+                    continue
                 rel = self._compute_relationship(complaints[i], complaints[j], tfidf_sims[i, j], spatial_eps, temp_days)
+                if rel["total"] <= 0.0:
+                    continue
                 dist = 1.0 - rel["total"]
                 distance_matrix[i, j] = dist
                 distance_matrix[j, i] = dist
                 pairwise_evidence[(i, j)] = rel
                 pairwise_evidence[(j, i)] = rel
-            distance_matrix[i, i] = 0.0
 
         # 3. Cluster using DBSCAN with precomputed distances
         # Relationship threshold: we want things connected if total rel > 0.4
