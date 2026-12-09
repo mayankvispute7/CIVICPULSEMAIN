@@ -1,92 +1,91 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { executionApi } from "@/services/api";
-import { Loader2, Briefcase, Clock, CheckCircle2, AlertTriangle, Calendar, MapPin, ChevronRight, Play } from "lucide-react";
-import { format } from "date-fns";
 import Link from "next/link";
-import { motion } from "framer-motion";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowRight, Wrench, MapPin, Loader2, AlertCircle } from "lucide-react";
+import { casesApi } from "@/services/api/cases";
+import { ProvenanceBadge, resolveCanonicalCaseTitle } from "@/components/cases/CasePrimitives";
 
-export default function ExecutionPage() {
-  const { data: workOrders, isLoading } = useQuery({
-    queryKey: ['work-orders'],
-    queryFn: () => executionApi.getWorkOrders()
+export default function ExecutionHubPage() {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["execution-cases"],
+    queryFn: () => casesApi.getCases(0, 50),
   });
 
+  const cases = data?.cases || [];
+
   return (
-    <div className="flex-1 bg-slate-950 p-8 min-h-screen">
-      <div className="max-w-7xl mx-auto space-y-8">
-        
-        {/* Header */}
-        <div>
-          <h1 className="text-3xl font-black text-slate-100 tracking-tight flex items-center gap-3">
-            <Briefcase className="w-8 h-8 text-blue-500" />
-            Execution Center
-          </h1>
-          <p className="text-slate-400 mt-2 text-lg">Monitor active work orders, field tasks, and operational readiness.</p>
+    <div className="min-h-screen bg-[#F6F7F4] text-[#111827]">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#DDE2DA] pb-5">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#1D4ED8]">
+              <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Municipal Field Execution Hub</span>
+            </div>
+            <h1 className="text-2xl font-bold text-[#111827] mt-1 tracking-tight">
+              Active Work Orders &amp; Execution Tracking
+            </h1>
+            <p className="text-sm text-[#4B5563] mt-1">
+              Select a case workspace to view or manage approved resolution plans, Gantt timelines, task checklists, and field evidence verification.
+            </p>
+          </div>
+
+          <Link
+            href="/cases/45b66f3e-8f71-4f1f-ae35-b56e2a67cf5b"
+            className="inline-flex items-center gap-2 rounded-xl bg-[#111827] hover:bg-[#1F2937] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors"
+          >
+            Open Waterlogging — Aundh-Baner
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </Link>
         </div>
 
-        {/* Dashboard Content */}
         {isLoading ? (
-          <div className="flex justify-center items-center py-24">
-             <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+          <div className="py-16 flex justify-center">
+            <Loader2 className="w-6 h-6 animate-spin text-[#1D4ED8]" aria-hidden="true" />
           </div>
-        ) : !workOrders || workOrders.length === 0 ? (
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-12 text-center shadow-xl">
-             <AlertTriangle className="w-12 h-12 text-slate-600 mx-auto mb-4" />
-             <h3 className="text-xl font-bold text-slate-300 mb-2">No Active Work Orders</h3>
-             <p className="text-slate-500">Go to a case and approve an intervention plan to generate a work order.</p>
+        ) : error ? (
+          <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-4 text-xs text-[#B91C1C] flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Failed to load cases for execution tracking.</span>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {workOrders.map((wo, idx) => (
-              <motion.div 
-                key={wo.work_order_id}
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: idx * 0.1 }}
-                className="bg-slate-900/80 backdrop-blur-sm border border-slate-800 hover:border-blue-500/50 rounded-2xl p-6 shadow-xl transition-all group flex flex-col"
-              >
-                <div className="flex justify-between items-start mb-4">
-                  <div className="px-3 py-1 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded-full text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5">
-                    <Play className="w-3 h-3 fill-emerald-400" /> {wo.status}
-                  </div>
-                  <div className="text-[10px] font-mono text-slate-500 border border-slate-700 bg-slate-800 px-2 py-0.5 rounded">
-                    {wo.work_order_id.split('-')[0]}
-                  </div>
-                </div>
-
-                <div className="mb-6 flex-1">
-                  <h3 className="text-lg font-bold text-slate-200 leading-tight mb-2 group-hover:text-blue-400 transition-colors">{wo.title}</h3>
-                  <div className="text-sm text-slate-500 line-clamp-2">{wo.description}</div>
-                </div>
-
-                <div className="space-y-3 mb-6 bg-slate-950/50 p-4 rounded-xl border border-slate-800/50">
-                  <div className="flex items-center gap-3 text-sm text-slate-400">
-                    <Calendar className="w-4 h-4 text-slate-500" />
-                    <span>Start: <strong className="text-slate-300">{wo.planned_start ? format(new Date(wo.planned_start), 'MMM d, yyyy') : 'TBD'}</strong></span>
-                  </div>
-                  <div className="flex items-center gap-3 text-sm text-slate-400">
-                    <Clock className="w-4 h-4 text-slate-500" />
-                    <span>End: <strong className="text-slate-300">{wo.planned_end ? format(new Date(wo.planned_end), 'MMM d, yyyy') : 'TBD'}</strong></span>
-                  </div>
-                  <div className="flex items-center gap-3 text-sm text-slate-400">
-                    <MapPin className="w-4 h-4 text-slate-500" />
-                    <span className="truncate">Case <strong className="text-blue-400 font-mono text-xs">{wo.case_id.split('-')[0]}</strong></span>
-                  </div>
-                </div>
-
-                <Link 
-                  href={`/cases/${wo.case_id}`}
-                  className="w-full py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-900/20"
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {cases.map((c) => {
+              const title = resolveCanonicalCaseTitle(c.title, c.failure_type);
+              return (
+                <Link
+                  key={c.case_id}
+                  href={`/cases/${c.cluster_id || c.case_id}`}
+                  className="rounded-2xl border border-[#DDE2DA] bg-white hover:border-[#1D4ED8] p-5 shadow-xs transition-all flex flex-col justify-between space-y-4"
                 >
-                  Manage Execution <ChevronRight className="w-4 h-4" />
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded border border-[#BFDBFE] bg-[#EFF4FF] px-2 py-0.5 font-mono text-[10px] font-bold text-[#1D4ED8] uppercase">
+                        {c.failure_type}
+                      </span>
+                      <ProvenanceBadge truth={c.data_truth} />
+                    </div>
+                    <h2 className="text-base font-bold text-[#111827]">{title}</h2>
+                    {c.impact_summary && (
+                      <p className="text-xs text-[#4B5563] line-clamp-2">{c.impact_summary}</p>
+                    )}
+                  </div>
+                  <div className="pt-3 border-t border-[#EEF1EC] flex items-center justify-between text-xs font-semibold text-[#1D4ED8]">
+                    <span className="inline-flex items-center gap-1 text-[#64748B] font-mono text-[11px]">
+                      <MapPin className="w-3 h-3 text-[#0F766E]" aria-hidden="true" />
+                      Status: {c.status}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      Execution View
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                  </div>
                 </Link>
-              </motion.div>
-            ))}
+              );
+            })}
           </div>
         )}
-
       </div>
     </div>
   );

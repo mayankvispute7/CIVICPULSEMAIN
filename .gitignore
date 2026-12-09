@@ -48,6 +48,10 @@ venv.bak/
 *-shm
 *-wal
 
+# Runtime uploaded test artifacts
+backend/uploads/
+.pytest_cache/
+
 # OS generated files
 .DS_Store
 .DS_Store?

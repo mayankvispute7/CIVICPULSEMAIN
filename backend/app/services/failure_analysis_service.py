@@ -77,10 +77,16 @@ class FailureAnalysisService:
             f"Severity distribution: {cluster.severity_distribution}."
         )
 
+        if failure_type == FailureType.WATERLOGGING.value and "traffic disruption" in cluster.title.lower():
+            area_suffix = cluster.title.split("-", 1)[1].strip() if "-" in cluster.title else "Area"
+            case_title = f"Waterlogging — {area_suffix}"
+        else:
+            case_title = cluster.title.replace("Cluster", "Case")
+
         case = FailureCase(
             cluster_id=cluster_id,
             site_id=cluster.site_id,
-            title=cluster.title.replace("Cluster", "Case"),
+            title=case_title,
             failure_type=failure_type,
             recurrence_count=0,
             impact_summary=impact_summary,

@@ -86,9 +86,35 @@ export const casesApi = {
     });
   },
 
-  createResolutionPlan: async (id: string, interventionId: string): Promise<any> => {
-    return fetchApi<any>(`/cases/${id}/plan/${interventionId}`, {
-      method: 'POST'
+  createResolutionPlan: async (
+    id: string,
+    interventionId: string,
+    payload?: { rationale?: string; approved_by?: string }
+  ): Promise<ResolutionPlanResponse> => {
+    return fetchApi<ResolutionPlanResponse>(`/cases/${id}/plan/${interventionId}`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
     });
-  }
+  },
+
+  recordDecision: async (
+    id: string,
+    payload: {
+      intervention_id: string;
+      decision: 'ACCEPTED' | 'REJECTED';
+      rationale?: string;
+      rejected_reasons?: string[];
+    }
+  ): Promise<DecisionAnalysisResponse> => {
+    return fetchApi<DecisionAnalysisResponse>(`/cases/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  resetDemo: async (id: string): Promise<{ status: string; case_id: string }> => {
+    return fetchApi<{ status: string; case_id: string }>(`/cases/${id}/reset-demo`, {
+      method: 'POST',
+    });
+  },
 };

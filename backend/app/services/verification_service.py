@@ -37,9 +37,10 @@ class VerificationService:
         captured_at: datetime,
         task_id: Optional[str] = None,
         image_url: Optional[str] = None,
+        file_path: Optional[str] = None,
         metadata_info: Optional[dict] = None,
     ) -> Optional[FieldEvidence]:
-        """Submit field evidence with integrity checks."""
+        """Submit field evidence with integrity and quality checks."""
         work_order = self.db.query(WorkOrder).filter(
             WorkOrder.work_order_id == work_order_id
         ).first()
@@ -48,28 +49,35 @@ class VerificationService:
             logger.error(f"Work order not found: {work_order_id}")
             return None
 
-        # Perform integrity checks
-        location_consistency, loc_dist = self._check_location(work_order, latitude, longitude)
+        meta = dict(metadata_info or {})
+        location_consistency, loc_dist = self._check_location(work_order, latitude, longitude, meta)
         timestamp_consistency, time_diff = self._check_timestamp(captured_at)
         duplicate_sim, dup_check = self._check_duplicates(work_order_id, image_url)
-        visual_change = self._evaluate_visual_change(image_url, metadata_info or {})
-        manipulation = self._check_manipulation(metadata_info or {})
+        visual_change = self._evaluate_visual_change(image_url, meta)
+        manipulation = self._check_manipulation(meta)
 
-        # Compute overall consistency
+        # Compute overall consistency without penalizing missing optional GPS
         overall = EvidenceConsistency.MEDIUM.value
-        if location_consistency == "MATCH" and timestamp_consistency == "PLAUSIBLE" and visual_change == "CONSISTENT_WITH_WORK" and not manipulation:
+        if (
+            location_consistency in ("MATCH", "PLAUSIBLE", "NOT_PROVIDED")
+            and timestamp_consistency == "PLAUSIBLE"
+            and visual_change == "SUBMITTED_FOR_REVIEW"
+            and not manipulation
+        ):
             overall = EvidenceConsistency.HIGH.value
-        elif location_consistency == "MISMATCH" or timestamp_consistency == "IMPLAUSIBLE" or visual_change == "INCONSISTENT" or manipulation:
+        elif location_consistency == "MISMATCH" or timestamp_consistency == "IMPLAUSIBLE":
             overall = EvidenceConsistency.LOW.value
 
         evidence = FieldEvidence(
             work_order_id=work_order_id,
             task_id=task_id,
+            evidence_type=meta.get("evidence_type", "PHOTO"),
             captured_at=captured_at,
             latitude=latitude,
             longitude=longitude,
             image_url=image_url,
-            metadata_info=metadata_info or {},
+            file_path=file_path,
+            metadata_info=meta,
             location_consistency=location_consistency,
             timestamp_consistency=timestamp_consistency,
             duplicate_similarity=duplicate_sim,
@@ -198,20 +206,27 @@ class VerificationService:
     # Integrity Helpers (Simulated for MVP)
     # ─────────────────────────────────────────────────────────
 
-    def _check_location(self, work_order: WorkOrder, lat: float, lon: float) -> tuple[str, float]:
-        """Check if evidence location matches work order location."""
-        if not work_order.location_lat or not work_order.location_lon:
-            return "UNKNOWN", 0.0
-            
-        # Haversine distance
+    def _check_location(
+        self,
+        work_order: WorkOrder,
+        lat: float,
+        lon: float,
+        metadata_info: Optional[dict] = None,
+    ) -> tuple[str, float]:
+        """Check if evidence location matches work order location when GPS was genuinely supplied."""
+        if metadata_info and metadata_info.get("gps_provided") is False:
+            return "NOT_PROVIDED", 0.0
+        if not work_order.location_lat or not work_order.location_lon or (lat == 0.0 and lon == 0.0):
+            return "NOT_PROVIDED", 0.0
+
         from app.services.geospatial_service import GeospatialService
         dist = GeospatialService.haversine_distance(
             work_order.location_lat, work_order.location_lon, lat, lon
         )
-        
-        if dist < 100:
+
+        if dist < 250:
             return "MATCH", dist
-        elif dist < 500:
+        elif dist < 1500:
             return "PLAUSIBLE", dist
         else:
             return "MISMATCH", dist
@@ -252,29 +267,23 @@ class VerificationService:
         return 0.1, "UNIQUE"
 
     def _evaluate_visual_change(self, image_url: Optional[str], metadata_info: dict) -> str:
-        """Simulate visual change evaluation."""
+        """Record visual evidence status honestly; human review determines field outcome."""
         if not image_url:
-            return "UNKNOWN"
-        
-        # Mock logic: check filename from metadata for demo purposes
-        filename = metadata_info.get("filename", "").lower()
-        if "road" in filename or "satellite" in filename:
-            return "CONSISTENT_WITH_WORK"
-        
-        # For demo: any other name means it's irrelevant (like a signature)
-        if filename and filename != "unknown":
-            return "INCONSISTENT"
-            
-        return "CONSISTENT_WITH_WORK"
+            return "NO_IMAGE"
+        return "SUBMITTED_FOR_REVIEW"
 
     def _check_manipulation(self, metadata: dict) -> list[str]:
-        """Simulate EXIF manipulation checks."""
+        """Deterministic metadata & heuristic integrity checks (never definitive proof)."""
         indicators = []
-        if metadata.get("software") and "photoshop" in str(metadata.get("software")).lower():
-            indicators.append("Editing software detected in EXIF")
-        if metadata.get("original_date") != metadata.get("modify_date"):
-            # Depending on the specific EXIF fields
-            pass
+        software = str(metadata.get("software") or "").lower()
+        if any(tool in software for tool in ("photoshop", "gimp", "stable diffusion", "midjourney", "dall-e")):
+            indicators.append(f"Editing/generation software tag in metadata: {metadata.get('software')}")
+        if metadata.get("exif_present") is False:
+            indicators.append("No EXIF camera metadata present (common in screenshots, downloads, or stripped uploads)")
+        width = metadata.get("width")
+        height = metadata.get("height")
+        if isinstance(width, int) and isinstance(height, int) and (width < 200 or height < 200):
+            indicators.append(f"Low resolution image ({width}x{height}px)")
         return indicators
         
     def get_verifications(self, work_order_id: str) -> list[Verification]:

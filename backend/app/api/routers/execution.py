@@ -1,5 +1,11 @@
 """Router for execution and verification endpoints."""
-from fastapi import APIRouter, Depends, HTTPException, Body
+from datetime import datetime
+from pathlib import Path
+import json
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Body, UploadFile, File, Form
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
@@ -131,6 +137,126 @@ def get_evidence(work_order_id: str, db: Session = Depends(get_db)):
     service = VerificationService(db)
     return service.get_evidence(work_order_id)
 
+@router.post("/evidence/upload", response_model=FieldEvidenceResponse)
+async def upload_evidence_file(
+    work_order_id: str = Form(...),
+    file: UploadFile = File(...),
+    task_id: Optional[str] = Form(None),
+    evidence_type: str = Form("POST_EXECUTION_IMAGE"),
+    captured_at: Optional[str] = Form(None),
+    latitude: Optional[float] = Form(None),
+    longitude: Optional[float] = Form(None),
+    gps_provided: bool = Form(False),
+    notes: str = Form(""),
+    source: str = Form("Device Upload"),
+    comparison_phase: str = Form("AFTER"),
+    client_metadata: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    """Persist an uploaded field evidence image and record deterministic quality/heuristic metadata."""
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty")
+
+    upload_dir = Path(__file__).resolve().parents[3] / "uploads" / "evidence"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    orig_name = Path(file.filename or "evidence.jpg").name
+    safe_name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in orig_name)
+    stored_name = f"{uuid.uuid4().hex[:12]}_{safe_name}"
+    dest_path = upload_dir / stored_name
+    dest_path.write_bytes(contents)
+
+    parsed_client_meta = {}
+    if client_metadata:
+        try:
+            parsed_client_meta = json.loads(client_metadata)
+        except Exception:
+            parsed_client_meta = {}
+
+    width = parsed_client_meta.get("width")
+    height = parsed_client_meta.get("height")
+    exif_present = parsed_client_meta.get("exif_present", False)
+    software = parsed_client_meta.get("software")
+
+    # Attempt basic PIL inspection if Pillow is installed (never fails upload if absent)
+    try:
+        from PIL import Image
+        import io as _io
+        with Image.open(_io.BytesIO(contents)) as im:
+            width, height = im.size
+            exif = im.getexif()
+            if exif and len(exif) > 0:
+                exif_present = True
+                sw = exif.get(305)  # Software tag
+                if sw:
+                    software = str(sw)
+    except Exception:
+        pass
+
+    # Deterministic heuristic scoring (explicitly NOT definitive AI authenticity proof)
+    size_kb = round(len(contents) / 1024, 1)
+    quality_status = "PASS" if (not width or (width >= 320 and height >= 240)) and size_kb >= 8 else "LOW_RESOLUTION"
+    ai_heuristic_prob = 0.12
+    if not exif_present:
+        ai_heuristic_prob += 0.22
+    if software and any(t in str(software).lower() for t in ("photoshop", "midjourney", "dall-e", "stable diffusion")):
+        ai_heuristic_prob += 0.45
+    ai_heuristic_prob = round(min(0.95, ai_heuristic_prob), 2)
+
+    parsed_dt = datetime.utcnow()
+    if captured_at:
+        try:
+            parsed_dt = datetime.fromisoformat(captured_at.replace("Z", "+00:00"))
+        except Exception:
+            parsed_dt = datetime.utcnow()
+
+    metadata_info = {
+        "filename": orig_name,
+        "mime_type": file.content_type or "image/jpeg",
+        "size_bytes": len(contents),
+        "size_kb": size_kb,
+        "width": width,
+        "height": height,
+        "exif_present": exif_present,
+        "software": software,
+        "gps_provided": bool(gps_provided and latitude is not None and longitude is not None),
+        "source": source,
+        "comparison_phase": comparison_phase,
+        "notes": notes,
+        "evidence_type": evidence_type,
+        "quality_check": quality_status,
+        "ai_heuristic_probability": ai_heuristic_prob,
+        "ai_heuristic_note": "Probabilistic heuristic indicator only; cannot prove AI generation or authenticity. Human review required.",
+    }
+
+    service = VerificationService(db)
+    evidence = service.submit_field_evidence(
+        work_order_id=work_order_id,
+        latitude=float(latitude) if (gps_provided and latitude is not None) else 0.0,
+        longitude=float(longitude) if (gps_provided and longitude is not None) else 0.0,
+        captured_at=parsed_dt,
+        task_id=task_id or None,
+        image_url=f"/uploads/evidence/{stored_name}",
+        file_path=str(dest_path),
+        metadata_info=metadata_info,
+    )
+    if not evidence:
+        raise HTTPException(status_code=400, detail="Work order not found")
+    return evidence
+
+
+@router.delete("/evidence/{evidence_id}")
+def delete_evidence(evidence_id: str, db: Session = Depends(get_db)):
+    """Remove an uploaded field evidence record (supports remove/replace)."""
+    from app.models.domain import FieldEvidence
+    ev = db.query(FieldEvidence).filter(FieldEvidence.evidence_id == evidence_id).first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="Field evidence not found")
+    db.delete(ev)
+    db.commit()
+    return {"status": "deleted", "evidence_id": evidence_id}
+
+
 @router.post("/work-orders/{work_order_id}/verify", response_model=VerificationResponse)
 def verify_work_order(
     work_order_id: str, 
@@ -142,4 +268,20 @@ def verify_work_order(
     verification = service.verify_work_order(work_order_id, verified_by)
     if not verification:
         raise HTTPException(status_code=404, detail="Work order not found")
+    return verification
+
+
+@router.post("/verifications/{verification_id}/review", response_model=VerificationResponse)
+def review_verification(
+    verification_id: str,
+    decision: str = Body(..., embed=True),
+    reviewer_id: str = Body("municipal_engineer", embed=True),
+    notes: str = Body("", embed=True),
+    db: Session = Depends(get_db),
+):
+    """Human review decision (APPROVE or REJECT) on field evidence verification."""
+    service = VerificationService(db)
+    verification = service.manual_verify(verification_id, decision, reviewer_id, notes)
+    if not verification:
+        raise HTTPException(status_code=404, detail="Verification not found")
     return verification

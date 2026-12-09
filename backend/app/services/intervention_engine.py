@@ -596,7 +596,11 @@ class InterventionEngine:
         }
 
     def create_predictions(self, case_id: str) -> list[Prediction]:
-        """Create prediction records for intervention outcomes."""
+        """Create prediction records for intervention outcomes if not already present."""
+        existing = self.db.query(Prediction).filter(Prediction.case_id == case_id).all()
+        if existing:
+            return existing
+
         interventions = self.db.query(InterventionOption).filter(
             InterventionOption.case_id == case_id,
             InterventionOption.intervention_type != "do_nothing",
@@ -643,12 +647,51 @@ class InterventionEngine:
         self.db.commit()
         return predictions
 
+    def record_decision(
+        self,
+        case_id: str,
+        intervention_id: str,
+        decision: str,
+        rationale: Optional[str] = None,
+        rejected_reasons: Optional[list[str]] = None,
+    ) -> DecisionAnalysis:
+        """Persist Copilot accept or reject decision on DecisionAnalysis."""
+        analysis = self.get_decision_analysis(case_id)
+        if not analysis:
+            analysis = self.score_interventions(case_id)
+
+        if decision.upper() == "ACCEPTED":
+            analysis.selected_intervention_id = intervention_id
+            analysis.decision_rationale = rationale or "Accepted via Decision Copilot"
+        else:
+            reasons_txt = ", ".join(rejected_reasons or [])
+            note = f"Rejected {intervention_id}: {reasons_txt}".strip()
+            if rationale:
+                note = f"{note} — {rationale}" if note else rationale
+            existing_cf = dict(analysis.counterfactual or {})
+            rejections = list(existing_cf.get("rejections", []))
+            rejections.append({
+                "intervention_id": intervention_id,
+                "reasons": rejected_reasons or [],
+                "rationale": rationale,
+                "timestamp": datetime.utcnow().isoformat(),
+            })
+            existing_cf["rejections"] = rejections
+            analysis.counterfactual = existing_cf
+            analysis.decision_rationale = note
+
+        self.db.commit()
+        self.db.refresh(analysis)
+        return analysis
+
     def create_resolution_plan(
         self,
         case_id: str,
         intervention_id: str,
+        approved_by: str = "municipal_engineer",
+        decision_rationale: Optional[str] = None,
     ) -> Optional[ResolutionPlan]:
-        """Generate a detailed resolution plan and associated work orders for a selected intervention."""
+        """Generate an approved execution plan and active work order for a selected intervention."""
         intervention = self.db.query(InterventionOption).filter(
             InterventionOption.intervention_id == intervention_id,
         ).first()
@@ -660,83 +703,126 @@ class InterventionEngine:
         if not case:
             return None
 
-        # Mark intervention as selected
+        # Mark only this intervention as selected
+        self.db.query(InterventionOption).filter(
+            InterventionOption.case_id == case_id
+        ).update({"selected": False})
         intervention.selected = True
+
+        # Ensure decision analysis records the accepted intervention
+        analysis = self.get_decision_analysis(case_id)
+        if not analysis:
+            analysis = self.score_interventions(case_id)
+        analysis.selected_intervention_id = intervention_id
+        analysis.decision_rationale = (
+            decision_rationale
+            or f"Accepted {intervention.title} (est. ₹{intervention.estimated_cost:,.0f}, {intervention.estimated_duration_days}d)"
+        )
 
         # Generate phases and tasks
         phases = self._generate_plan_phases(intervention)
+        now = datetime.utcnow()
 
         plan = ResolutionPlan(
             case_id=case_id,
             intervention_id=intervention_id,
             title=f"Resolution Plan: {intervention.title}",
-            description=f"Detailed execution plan for {intervention.title} at {case.title}",
+            description=f"Approved execution plan for {intervention.title} — {case.title}",
             phases=phases,
             total_duration_days=intervention.estimated_duration_days,
             total_estimated_cost=intervention.estimated_cost,
             acceptance_criteria=[
-                "All tasks completed per specification",
-                "Field evidence submitted for each completed task",
-                "No waterlogging during next comparable rainfall event",
-                "Drainage flow confirmed unobstructed",
+                "All tasks completed per municipal engineering specification",
+                "Field image evidence submitted with inspection notes",
+                "Human verification review completed",
+                "No recurring waterlogging during next comparable rainfall event",
             ],
             risks=[
-                "Weather delays during monsoon season",
-                "Underground utility conflicts",
-                "Material supply delays",
-                "Unexpected subsurface conditions",
+                "Weather delays during heavy rainfall events",
+                "Underground utility conflicts during trenching",
+                "Material supply or equipment mobilization delays",
+                "Unexpected subsurface drainage blockages",
             ],
             contingencies=[
-                "Alternative drainage alignment available",
-                "Temporary pumping as interim measure",
-                "Material substitution options identified",
+                "Deploy mobile dewatering pump as interim mitigation",
+                "Re-route stormwater flow to adjacent trunk drain",
+                "Pre-stage backup crew and precast inlet grates",
             ],
-            approval_state=ApprovalState.PENDING_APPROVAL.value,
+            approval_state=ApprovalState.APPROVED.value,
+            approved_by=approved_by,
+            approved_at=now,
             data_truth=DataTruth.MODEL_ESTIMATION.value,
         )
         self.db.add(plan)
-        self.db.flush() # flush to get plan_id
+        self.db.flush()
 
-        # Generate WorkOrder
-        from app.models.domain import WorkOrder, WorkOrderTask
-        
+        from app.models.domain import WorkOrder, WorkOrderTask, ExecutionEvent
+
+        lat = case.site.latitude if case.site else (case.cluster.centroid_lat if case.cluster else None)
+        lon = case.site.longitude if case.site else (case.cluster.centroid_lon if case.cluster else None)
+
         work_order = WorkOrder(
             plan_id=plan.plan_id,
             intervention_id=intervention_id,
             case_id=case_id,
-            title=f"WO: {intervention.title}",
-            description=f"Execution of {intervention.title} for case {case.title}",
+            title=f"WO: {intervention.title} ({case.title})",
+            description=f"Scheduled field execution of {intervention.title} for {case.title}",
             status="SCHEDULED",
             approval_state=ApprovalState.APPROVED.value,
-            planned_start=datetime.utcnow() + timedelta(days=2),
-            planned_end=datetime.utcnow() + timedelta(days=2 + intervention.estimated_duration_days),
+            approved_by=approved_by,
+            approved_at=now,
+            planned_start=now,
+            planned_end=now + timedelta(days=max(1, intervention.estimated_duration_days)),
+            location_lat=lat,
+            location_lon=lon,
         )
         self.db.add(work_order)
         self.db.flush()
 
-        # Generate WorkOrderTask for each task in phases
+        # Generate chained WorkOrderTasks with dependencies & resource metadata
         current_time = work_order.planned_start
+        prev_task_id: Optional[str] = None
+        role_by_phase = {
+            1: "Stormwater Inspection & Survey Team",
+            2: "Drainage Engineering Crew",
+            3: "Civil Works & Piping Unit",
+            4: "QA & Municipal Field Verification",
+        }
         for phase in phases:
+            phase_num = int(phase.get("phase", 1))
+            dept_role = role_by_phase.get(phase_num, "Municipal Stormwater Division")
             for task_def in phase["tasks"]:
-                task_duration_hours = task_def.get("duration_hours", 8)
+                task_duration_hours = float(task_def.get("duration_hours", 8))
                 task_end = current_time + timedelta(hours=task_duration_hours)
-                
+
                 wot = WorkOrderTask(
                     work_order_id=work_order.work_order_id,
                     title=task_def.get("title", "Task"),
-                    description=f"Phase {phase['phase']} - {task_def.get('title')}",
+                    description=f"Phase {phase_num}: {phase.get('title', 'Execution')} · Owner: {dept_role}",
                     sequence=task_def.get("sequence", 1),
                     status="PENDING",
                     planned_duration_hours=task_duration_hours,
+                    workers=[f"{dept_role} ({intervention.workers_required} crew)"] if intervention.workers_required else [dept_role],
+                    equipment=list(intervention.equipment or []),
+                    materials=list(intervention.materials or []),
+                    dependencies=[prev_task_id] if prev_task_id else [],
                     planned_start=current_time,
                     planned_end=task_end,
                 )
                 self.db.add(wot)
-                current_time = task_end # sequential for simplicity
+                self.db.flush()
+                prev_task_id = wot.task_id
+                current_time = task_end
 
-        # Update case status
-        case.status = "INTERVENTION_SELECTED"
+        self.db.add(ExecutionEvent(
+            work_order_id=work_order.work_order_id,
+            event_type="APPROVAL_GRANTED",
+            description=f"Resolution plan approved by {approved_by}; work order {work_order.work_order_id[:8]} scheduled",
+            new_value={"plan_id": plan.plan_id, "intervention": intervention.title, "status": "SCHEDULED"},
+            timestamp=now,
+        ))
 
+        case.status = "EXECUTING"
         self.db.commit()
         return plan
 

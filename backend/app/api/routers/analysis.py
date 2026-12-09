@@ -1,5 +1,6 @@
 """Router for failure case analysis and interventions."""
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Body
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
@@ -17,11 +18,20 @@ from app.models.domain import (
     FailureCase, FailureCluster, Site, Complaint, Evidence, FailureHypothesis,
     HistoricalIncident, Prediction, ReferenceCaseLibrary, InterventionConstraint,
     InterventionOption, DecisionAnalysis, ResolutionPlan, WorkOrder, WorkOrderTask,
-    FieldEvidence, Verification, OutcomeObservation, InfrastructureMemory
+    FieldEvidence, Verification, OutcomeObservation, InfrastructureMemory,
+    ExecutionEvent, ReplanEvent, PredictionRealityComparison, LearningRecord
 )
 from app.services.geospatial_service import GeospatialService
 
 router = APIRouter(prefix="/cases", tags=["analysis"])
+
+
+def resolve_case(case_id: str, db: Session) -> str:
+    """Resolve either a case_id or cluster_id into a valid FailureCase.case_id."""
+    case = FailureAnalysisService(db).get_case(case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="Case not found")
+    return case.case_id
 
 @router.post("/from-cluster/{cluster_id}", response_model=FailureCaseResponse)
 def create_case_from_cluster(cluster_id: str, db: Session = Depends(get_db)):
@@ -128,20 +138,52 @@ def get_counterfactual(case_id: str, db: Session = Depends(get_db)):
     service = InterventionEngine(db)
     return service.compute_counterfactual(case_id)
 
-@router.post("/{case_id}/plan/{intervention_id}", response_model=ResolutionPlanResponse)
-def create_resolution_plan(case_id: str, intervention_id: str, db: Session = Depends(get_db)):
-    """Select an intervention and generate a resolution plan."""
-    fa_service = FailureAnalysisService(db)
-    case = fa_service.get_case(case_id)
-    if not case:
-        raise HTTPException(status_code=404, detail="Case not found")
-    
+@router.post("/{case_id}/decision", response_model=DecisionAnalysisResponse)
+def persist_copilot_decision(
+    case_id: str,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+):
+    """Persist a Decision Copilot accept or reject decision."""
+    resolved_id = resolve_case(case_id, db)
+    intervention_id = payload.get("intervention_id")
+    decision = payload.get("decision", "ACCEPTED")
+    rationale = payload.get("rationale")
+    rejected_reasons = payload.get("rejected_reasons") or []
+    if not intervention_id:
+        raise HTTPException(status_code=400, detail="intervention_id is required")
     service = InterventionEngine(db)
-    
-    # Generate predictions first
-    service.create_predictions(case.case_id)
-    
-    plan = service.create_resolution_plan(case.case_id, intervention_id)
+    return service.record_decision(
+        case_id=resolved_id,
+        intervention_id=intervention_id,
+        decision=decision,
+        rationale=rationale,
+        rejected_reasons=rejected_reasons,
+    )
+
+
+@router.post("/{case_id}/plan/{intervention_id}", response_model=ResolutionPlanResponse)
+def create_resolution_plan(
+    case_id: str,
+    intervention_id: str,
+    payload: Optional[dict] = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    """Accept an intervention, persist decision, and generate an approved resolution plan + active work order."""
+    resolved_id = resolve_case(case_id, db)
+    service = InterventionEngine(db)
+
+    # Ensure baseline/intervention predictions exist
+    service.create_predictions(resolved_id)
+
+    rationale = (payload or {}).get("rationale")
+    approved_by = (payload or {}).get("approved_by", "municipal_engineer")
+    plan = service.create_resolution_plan(
+        resolved_id,
+        intervention_id,
+        approved_by=approved_by,
+        decision_rationale=rationale,
+    )
     if not plan:
         raise HTTPException(status_code=404, detail="Case or intervention not found")
     return plan
@@ -259,21 +301,83 @@ def get_case_complete(case_id: str, db: Session = Depends(get_db)):
     officer_feedback = [] 
     simulation_runs = []
     
-    roadmap = db.query(ResolutionPlan).filter(ResolutionPlan.case_id == actual_case_id).first()
-    work_order = db.query(WorkOrder).filter(WorkOrder.case_id == actual_case_id).first()
-    
+    roadmap = (
+        db.query(ResolutionPlan)
+        .filter(ResolutionPlan.case_id == actual_case_id)
+        .order_by(ResolutionPlan.created_at.desc())
+        .first()
+    )
+    work_order = (
+        db.query(WorkOrder)
+        .filter(WorkOrder.case_id == actual_case_id)
+        .order_by(WorkOrder.created_at.desc())
+        .first()
+    )
+
     tasks = []
+    replan_events = []
+    execution_events = []
     field_evidence = []
     verification = None
-    outcome = None
-    
+
     if work_order:
-        tasks = db.query(WorkOrderTask).filter(WorkOrderTask.work_order_id == work_order.work_order_id).order_by(WorkOrderTask.sequence).all()
-        field_evidence = db.query(FieldEvidence).filter(FieldEvidence.work_order_id == work_order.work_order_id).all()
-        verification = db.query(Verification).filter(Verification.work_order_id == work_order.work_order_id).first()
-    
-    outcome = db.query(OutcomeObservation).filter(OutcomeObservation.case_id == actual_case_id).first()
-    memory = db.query(InfrastructureMemory).filter(InfrastructureMemory.site_id == case.site_id).first() if case.site_id else None
+        tasks = (
+            db.query(WorkOrderTask)
+            .filter(WorkOrderTask.work_order_id == work_order.work_order_id)
+            .order_by(WorkOrderTask.sequence)
+            .all()
+        )
+        replan_events = (
+            db.query(ReplanEvent)
+            .filter(ReplanEvent.work_order_id == work_order.work_order_id)
+            .order_by(ReplanEvent.created_at.desc())
+            .all()
+        )
+        execution_events = (
+            db.query(ExecutionEvent)
+            .filter(ExecutionEvent.work_order_id == work_order.work_order_id)
+            .order_by(ExecutionEvent.timestamp.desc())
+            .all()
+        )
+        field_evidence = (
+            db.query(FieldEvidence)
+            .filter(FieldEvidence.work_order_id == work_order.work_order_id)
+            .order_by(FieldEvidence.captured_at.desc())
+            .all()
+        )
+        verification = (
+            db.query(Verification)
+            .filter(Verification.work_order_id == work_order.work_order_id)
+            .order_by(Verification.created_at.desc())
+            .first()
+        )
+
+    outcomes = (
+        db.query(OutcomeObservation)
+        .filter(OutcomeObservation.case_id == actual_case_id)
+        .order_by(OutcomeObservation.observed_at.desc())
+        .all()
+    )
+    outcome = outcomes[0] if outcomes else None
+    comparisons = (
+        db.query(PredictionRealityComparison)
+        .filter(PredictionRealityComparison.case_id == actual_case_id)
+        .order_by(PredictionRealityComparison.comparison_date.desc())
+        .all()
+    )
+    learnings = (
+        db.query(LearningRecord)
+        .filter(LearningRecord.case_id == actual_case_id)
+        .order_by(LearningRecord.created_at.desc())
+        .all()
+    )
+    memory = (
+        db.query(InfrastructureMemory)
+        .filter(InfrastructureMemory.site_id == case.site_id)
+        .first()
+        if case.site_id
+        else None
+    )
 
     return {
         "case": case,
@@ -294,33 +398,46 @@ def get_case_complete(case_id: str, db: Session = Depends(get_db)):
         "roadmap": roadmap,
         "work_order": work_order,
         "tasks": tasks,
+        "replan_events": replan_events,
+        "execution_events": execution_events,
         "field_evidence": field_evidence,
         "verification": verification,
         "outcome": outcome,
-        "memory": memory
+        "outcomes": outcomes,
+        "comparisons": comparisons,
+        "learnings": learnings,
+        "memory": memory,
     }
 
 
-
-@router.post("/{case_id}/roadmap")
-def generate_roadmap(case_id: str, payload: dict, db: Session = Depends(get_db)):
-    """Generate roadmap after approval."""
-    return {"status": "success", "message": "Roadmap generated"}
-
-
-
-@router.post("/{case_id}/verify")
-def verify_field_evidence(case_id: str, payload: dict, db: Session = Depends(get_db)):
-    """Verify field evidence."""
-    return {"status": "success", "message": "Evidence verified"}
-
-@router.post("/{case_id}/outcome")
-def record_outcome(case_id: str, payload: dict, db: Session = Depends(get_db)):
-    """Record observed outcome."""
-    return {"status": "success", "message": "Outcome recorded"}
-
 @router.post("/{case_id}/reset-demo")
 def reset_demo(case_id: str, db: Session = Depends(get_db)):
-    """Reset the demo state to INVESTIGATING."""
-    return {"status": "success", "message": "Demo reset complete"}
+    """Reset workflow execution/verification/outcome records for this case back to INVESTIGATING."""
+    resolved_id = resolve_case(case_id, db)
+    case = db.query(FailureCase).filter(FailureCase.case_id == resolved_id).first()
+
+    wos = db.query(WorkOrder).filter(WorkOrder.case_id == resolved_id).all()
+    wo_ids = [w.work_order_id for w in wos]
+
+    db.query(LearningRecord).filter(LearningRecord.case_id == resolved_id).delete(synchronize_session=False)
+    db.query(PredictionRealityComparison).filter(PredictionRealityComparison.case_id == resolved_id).delete(synchronize_session=False)
+    db.query(OutcomeObservation).filter(OutcomeObservation.case_id == resolved_id).delete(synchronize_session=False)
+
+    if wo_ids:
+        db.query(Verification).filter(Verification.work_order_id.in_(wo_ids)).delete(synchronize_session=False)
+        db.query(FieldEvidence).filter(FieldEvidence.work_order_id.in_(wo_ids)).delete(synchronize_session=False)
+        db.query(ReplanEvent).filter(ReplanEvent.work_order_id.in_(wo_ids)).delete(synchronize_session=False)
+        db.query(ExecutionEvent).filter(ExecutionEvent.work_order_id.in_(wo_ids)).delete(synchronize_session=False)
+        db.query(WorkOrderTask).filter(WorkOrderTask.work_order_id.in_(wo_ids)).delete(synchronize_session=False)
+        db.query(WorkOrder).filter(WorkOrder.work_order_id.in_(wo_ids)).delete(synchronize_session=False)
+
+    db.query(ResolutionPlan).filter(ResolutionPlan.case_id == resolved_id).delete(synchronize_session=False)
+    db.query(DecisionAnalysis).filter(DecisionAnalysis.case_id == resolved_id).delete(synchronize_session=False)
+    db.query(InterventionOption).filter(InterventionOption.case_id == resolved_id).update({"selected": False})
+    if case:
+        case.status = "INVESTIGATING"
+        if case.site_id:
+            db.query(InfrastructureMemory).filter(InfrastructureMemory.site_id == case.site_id).delete(synchronize_session=False)
+    db.commit()
+    return {"status": "success", "message": "Case workflow state reset to INVESTIGATING"}
 

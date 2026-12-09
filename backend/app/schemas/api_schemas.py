@@ -849,8 +849,13 @@ class CaseCompleteResponse(BaseModel):
     roadmap: Optional[ResolutionPlanResponse] = None
     work_order: Optional[WorkOrderResponse] = None
     tasks: list[TaskResponse] = []
+    replan_events: list[ReplanEventResponse] = []
+    execution_events: list[ExecutionEventResponse] = []
     field_evidence: list[FieldEvidenceResponse] = []
     verification: Optional[VerificationResponse] = None
     outcome: Optional[OutcomeResponse] = None
+    outcomes: list[OutcomeResponse] = []
+    comparisons: list[PredictionRealityResponse] = []
+    learnings: list[LearningRecordResponse] = []
     memory: Optional[InfrastructureMemoryResponse] = None
 

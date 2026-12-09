@@ -1,26 +1,104 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --cp-bg: #f6f7f4;
+  --cp-surface: #ffffff;
+  --cp-surface-muted: #eef1ec;
+  --cp-border: #dde2da;
+  --cp-border-strong: #c5cdc1;
+  --cp-ink: #111827;
+  --cp-ink-secondary: #4b5563;
+  --cp-ink-muted: #64748b;
+  --cp-accent: #1d4ed8;
+  --cp-accent-hover: #1e40af;
+  --cp-accent-tint: #eff4ff;
+  --background: var(--cp-bg);
+  --foreground: var(--cp-ink);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-plus-jakarta);
+  --font-mono: var(--font-jetbrains-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  color-scheme: light;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--cp-bg);
+  color: var(--cp-ink);
+  font-family: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for enterprise panels */
+.cp-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.cp-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cp-scrollbar::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+.cp-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* MapLibre clean light controls & attribution */
+.maplibregl-ctrl-group {
+  border-radius: 10px !important;
+  border: 1px solid #dde2da !important;
+  box-shadow: 0 4px 14px -2px rgba(17, 24, 39, 0.12) !important;
+  overflow: hidden;
+}
+
+.maplibregl-ctrl-group button {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  color: #111827 !important;
+}
+
+.maplibregl-ctrl-group button:hover {
+  background-color: #f6f7f4 !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  color: #374151 !important;
+  border: 1px solid #dde2da;
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.maplibregl-ctrl-scale {
+  background-color: rgba(255, 255, 255, 0.9) !important;
+  border-color: #374151 !important;
+  color: #111827 !important;
+  font-size: 10px !important;
+  border-radius: 4px;
+  padding: 1px 6px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

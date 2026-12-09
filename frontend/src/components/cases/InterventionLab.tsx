@@ -1,464 +1,798 @@
-import React, { useState, useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { casesApi } from "@/services/api";
-import { Loader2, CheckCircle2, SlidersHorizontal, ArrowRight, Zap, Target, Clock, Coins, XCircle, Send, MessageSquare, AlertCircle, Activity, Info } from "lucide-react";
-import { formatCurrency } from "@/lib/utils";
-import { motion, AnimatePresence } from "framer-motion";
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, ReferenceLine } from "recharts";
+"use client";
 
-import { InterventionResponse, ConstraintResponse, DecisionAnalysisResponse } from "@/types/api";
+import { useState, useMemo } from "react";
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from "recharts";
+import {
+  Sliders,
+  CheckCircle2,
+  XCircle,
+  ArrowRight,
+  Clock,
+  IndianRupee,
+  Users,
+  ShieldAlert,
+  Sparkles,
+  Scale,
+  Table2,
+  LayoutGrid,
+  AlertCircle,
+  Loader2,
+  Send,
+} from "lucide-react";
+import {
+  ConstraintResponse,
+  DecisionAnalysisResponse,
+  EvidenceResponse,
+  HistoricalIncidentResponse,
+  InterventionResponse,
+} from "@/types/api";
+import { casesApi } from "@/services/api/cases";
+import { AnimatedNumber, ProvenanceBadge } from "./CasePrimitives";
 
-export function InterventionLab({ 
+interface CopilotTurn {
+  question: string;
+  answer: string;
+  evidenceRefs: string[];
+}
+
+function formatINR(val: number) {
+  return `₹${new Intl.NumberFormat("en-IN").format(Math.round(val))}`;
+}
+
+export function InterventionLab({
   caseId,
-  interventions = [], 
+  interventions = [],
   constraints,
   decision,
-  onApprove
-}: { 
-  caseId: string,
-  interventions: InterventionResponse[], 
-  constraints?: ConstraintResponse, 
-  decision?: DecisionAnalysisResponse,
-  onApprove?: (interventionId: string) => void
+  history = [],
+  evidence = [],
+  onRefresh,
+  onNavigateExecute,
+}: {
+  caseId: string;
+  interventions: InterventionResponse[];
+  constraints?: ConstraintResponse;
+  decision?: DecisionAnalysisResponse;
+  history?: HistoricalIncidentResponse[];
+  evidence?: EvidenceResponse[];
+  onRefresh: () => Promise<void> | void;
+  onNavigateExecute?: () => void;
 }) {
-  const queryClient = useQueryClient();
-  const [showConstraints, setShowConstraints] = useState(false);
-  const [selectedIntervention, setSelectedIntervention] = useState<string | null>(
-    decision?.ranked_interventions?.[0]?.intervention_id || interventions[0]?.intervention_id || null
+  const sortedOptions = useMemo(
+    () =>
+      [...interventions].sort(
+        (a, b) => (a.rank ?? 99) - (b.rank ?? 99) || (b.expected_risk_reduction ?? 0) - (a.expected_risk_reduction ?? 0)
+      ),
+    [interventions]
   );
-  
-  // Constraints form state
-  const [budget, setBudget] = useState<number | ''>(constraints?.budget_limit || 800000);
-  const [deadlineDays, setDeadlineDays] = useState<number>(30);
-  const [workers, setWorkers] = useState<number>(constraints?.available_workers || 10);
-  const [excavators, setExcavators] = useState<number>(2);
 
-  // Chatbot state
-  const [chatMessages, setChatMessages] = useState<{role: 'user' | 'assistant', text: string}[]>([
-    { role: 'assistant', text: "I'm your decision-support copilot. I evaluate the baseline risk against intervention options. What scenario would you like to explore?" }
-  ]);
-  const [chatInput, setChatInput] = useState("");
+  const [selectedId, setSelectedId] = useState<string>(
+    decision?.selected_intervention_id ||
+      sortedOptions.find((i) => i.selected)?.intervention_id ||
+      sortedOptions[3]?.intervention_id ||
+      sortedOptions[0]?.intervention_id ||
+      ""
+  );
+  const [viewMode, setViewMode] = useState<"CARDS" | "TABLE">("CARDS");
 
-  // Queries
-  const { data: baselinePrediction, isLoading: isBaselineLoading } = useQuery({
-    queryKey: ['prediction', caseId],
-    queryFn: () => casesApi.getCasePrediction(caseId)
-  });
+  // Constraint controls
+  const [budgetLimit, setBudgetLimit] = useState<number>(constraints?.budget_limit ?? 1000000);
+  const [deadlineDays, setDeadlineDays] = useState<number>(15);
+  const [availableWorkers, setAvailableWorkers] = useState<number>(constraints?.available_workers ?? 12);
+  const [applyingConstraints, setApplyingConstraints] = useState(false);
+  const [simResult, setSimResult] = useState<Record<string, unknown> | null>(null);
+  const [constraintError, setConstraintError] = useState<string | null>(null);
 
-  const { data: simulationRun, isPending: isSimulating, mutate: simulate } = useMutation({
-    mutationFn: (interventionId: string) => casesApi.simulateIntervention(caseId, {
-      intervention_id: interventionId,
-      budget: budget === '' ? undefined : budget,
-      deadline_days: deadlineDays,
-      workers: workers,
-      excavators: excavators
-    })
-  });
+  // Copilot state
+  const [rationale, setRationale] = useState<string>(
+    decision?.decision_rationale ||
+      "Balances structural capacity relief within municipal budget and pre-monsoon schedule."
+  );
+  const [copilotInput, setCopilotInput] = useState("");
+  const [copilotTurns, setCopilotTurns] = useState<CopilotTurn[]>([]);
+  const [submittingDecision, setSubmittingDecision] = useState<"ACCEPT" | "REJECT" | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
-  // Re-run simulation when selected intervention changes
-  useEffect(() => {
-    if (selectedIntervention) {
-      simulate(selectedIntervention);
-    }
-  }, [selectedIntervention, simulate]);
+  const selectedOption =
+    sortedOptions.find((o) => o.intervention_id === selectedId) || sortedOptions[0];
 
-  const handleApplyConstraints = () => {
-    if (selectedIntervention) {
-      simulate(selectedIntervention);
-    }
-    setShowConstraints(false);
-  };
+  const topTwo = useMemo(() => {
+    const feasible = sortedOptions.filter(
+      (o) => o.estimated_cost <= budgetLimit && o.estimated_duration_days <= deadlineDays
+    );
+    const pool = feasible.length >= 2 ? feasible : sortedOptions;
+    return pool.slice(0, 2);
+  }, [sortedOptions, budgetLimit, deadlineDays]);
 
+  const timeMachineData = useMemo(() => {
+    const red = selectedOption?.expected_risk_reduction ?? 0.5;
+    const baseRisk = 82;
+    const residualRisk = Math.max(4, Math.round(baseRisk * (1 - red)));
+    return [
+      { year: "Baseline", doNothingRisk: baseRisk, afterInterventionRisk: baseRisk },
+      { year: "Year 1", doNothingRisk: 84, afterInterventionRisk: residualRisk },
+      { year: "Year 2", doNothingRisk: 86, afterInterventionRisk: Math.min(80, residualRisk + 2) },
+      { year: "Year 3", doNothingRisk: 88, afterInterventionRisk: Math.min(82, residualRisk + 4) },
+      { year: "Year 4", doNothingRisk: 90, afterInterventionRisk: Math.min(84, residualRisk + 6) },
+      { year: "Year 5", doNothingRisk: 92, afterInterventionRisk: Math.min(86, residualRisk + 7) },
+    ];
+  }, [selectedOption]);
 
-  const handleChat = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!chatInput.trim()) return;
-    
-    setChatMessages(prev => [...prev, { role: 'user', text: chatInput }]);
-    const currentInput = chatInput.toLowerCase();
-    setChatInput("");
-    
-    setTimeout(() => {
-       let reply = "I've analyzed the constraints and expected physical outcomes.";
-       if (currentInput.includes('compare top 2')) {
-         reply = `Comparing the top options: "Drain Capacity Upgrade" offers a massive 75% risk drop but takes 12 days and ₹8.4L. "Emergency Drain Cleaning" is a quick 3-day fix for ₹1.2L but only drops risk by 25%. If immediate relief is needed, choose cleaning. For long-term resilience, upgrade capacity.`;
-       } else if (currentInput.includes('reduce') && currentInput.includes('cost')) {
-         reply = `To reduce cost, you can lower the budget constraint above. I will automatically filter out expensive structural options like "Drain Capacity Upgrade". You could also consider a phased approach: do "Emergency Drain Cleaning" now, and plan the upgrade for the next fiscal year.`;
-       } else if (currentInput.includes('rain')) {
-         reply = `If heavy rain is forecasted within the next 48 hours, I strongly advise against interventions that require open trenching (like "Drain Capacity Upgrade"). You should immediately prioritize "Emergency Drain Cleaning" or "Blocked Inlet Rehabilitation" as they can be completed in under 4 days.`;
-       } else if (currentInput.includes('budget')) {
-         reply = `With a budget of ${budget ? formatCurrency(budget as number) : 'unlimited'}, some comprehensive options may become infeasible. I will filter them out in the simulation.`;
-       } else if (currentInput.includes('why') || currentInput.includes('explain')) {
-         reply = "The risk reduction is calculated deterministically based on screening-level models of drainage capacity and historical recurrence data. Cost and time constraints act as strict filters (binary feasibility).";
-       } else if (currentInput.includes('time machine')) {
-         reply = "The Time Machine graph shows the 5-year projection. 'Do Nothing' results in escalating risk and compounding complaint burden. The green line shows the mitigated trajectory post-intervention.";
-       } else {
-         reply = "I recommend evaluating the 'Time Machine' projection above to see the 5-year compound impact of this intervention versus the baseline.";
-       }
-       setChatMessages(prev => [...prev, { role: 'assistant', text: reply }]);
-    }, 600);
-  };
-
-  // Generate chart data based on baseline and simulation
-  const generateChartData = () => {
-    if (!baselinePrediction || !baselinePrediction.yearly_projection) return [];
-    
-    return baselinePrediction.yearly_projection.map((yearData: any, idx: number) => {
-      let mitigatedRisk = yearData.risk;
-      let mitigatedIncidents = yearData.incident_max;
-      
-      if (simulationRun && simulationRun.intervention && simulationRun.feasibility === "FEASIBLE") {
-         // Apply risk reduction
-         mitigatedRisk = Math.max(0, yearData.risk - simulationRun.risk_reduction);
-         mitigatedIncidents = Math.max(0, yearData.incident_max * (1 - simulationRun.risk_reduction));
+  const handleApplyConstraints = async () => {
+    setApplyingConstraints(true);
+    setConstraintError(null);
+    try {
+      await casesApi.updateConstraints(caseId, {
+        budget_limit: budgetLimit,
+        available_workers: availableWorkers,
+        available_equipment: [],
+        available_materials: [],
+        operational_restrictions: [],
+        weather_constraints: [],
+      });
+      await casesApi.updateSimulationConstraints(caseId, {
+        budget: budgetLimit,
+        deadline_days: deadlineDays,
+        workers: availableWorkers,
+      });
+      if (selectedOption) {
+        const res = await casesApi.simulateIntervention(caseId, {
+          intervention_id: selectedOption.intervention_id,
+          budget: budgetLimit,
+          deadline_days: deadlineDays,
+          workers: availableWorkers,
+        });
+        setSimResult(res);
       }
-      
-      return {
-        year: yearData.year,
-        "Baseline Risk": yearData.risk * 100,
-        "Intervention Risk": mitigatedRisk * 100,
-        "Baseline Incidents": yearData.incident_max,
-        "Mitigated Incidents": mitigatedIncidents
-      };
-    });
+      await casesApi.getDecisionAnalysis(caseId);
+      await onRefresh();
+    } catch (err) {
+      setConstraintError(
+        err instanceof Error ? err.message : "Failed to recalculate constraints with backend."
+      );
+    } finally {
+      setApplyingConstraints(false);
+    }
   };
 
-  const chartData = generateChartData();
-  const simResult = simulationRun;
-  const isFeasible = simResult?.feasibility === "FEASIBLE";
+  const askCopilot = (question: string) => {
+    const q = question.trim();
+    if (!q || sortedOptions.length === 0) return;
 
-  const [rejectMode, setRejectMode] = useState(false);
-  const [rejectReasons, setRejectReasons] = useState<string[]>([]);
-  const [acceptMode, setAcceptMode] = useState(false);
+    const lower = q.toLowerCase();
+    const first = topTwo[0] || sortedOptions[0];
+    const second = topTwo[1] || sortedOptions[1] || sortedOptions[0];
+    const cheapestEffective = [...sortedOptions]
+      .filter((o) => o.expected_risk_reduction >= 0.4)
+      .sort((a, b) => a.estimated_cost - b.estimated_cost)[0];
 
-  const handleRejectSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setChatMessages(prev => [...prev, { role: 'user', text: `Rejected because: ${rejectReasons.join(", ")}` }]);
-    setRejectMode(false);
-    setRejectReasons([]);
-    setTimeout(() => {
-      setChatMessages(prev => [...prev, { role: 'assistant', text: "Noted. I've logged the rejection reason. Let's look at other options or adjust constraints." }]);
-    }, 600);
+    let answer = "";
+    const refs = [
+      `${history.length} historical synthetic incidents`,
+      `${evidence.length} case evidence records`,
+      `Budget cap ${formatINR(budgetLimit)}`,
+    ];
+
+    if (lower.includes("compare") || lower.includes("top two")) {
+      answer = `Comparing #1 "${first.title}" (${formatINR(first.estimated_cost)}, ${first.estimated_duration_days}d, -${Math.round(first.expected_risk_reduction * 100)}% est. risk) against #2 "${second.title}" (${formatINR(second.estimated_cost)}, ${second.estimated_duration_days}d, -${Math.round(second.expected_risk_reduction * 100)}% est. risk): "${first.title}" fits current constraints (${first.estimated_cost <= budgetLimit ? "within" : "exceeds"} ${formatINR(budgetLimit)} cap). Prior cleanings recurred in 45–180 days, so structural/inlet options carry stronger estimated durability—subject to unverified pipe condition.`;
+    } else if (lower.includes("cost") || lower.includes("reduce") || lower.includes("budget")) {
+      const target = cheapestEffective || sortedOptions[0];
+      answer = `Lowest-cost option achieving ≥40% estimated risk reduction is "${target.title}" at ${formatINR(target.estimated_cost)} (${target.estimated_duration_days} days, -${Math.round(target.expected_risk_reduction * 100)}% est. risk). Avoid selecting Emergency Drain Cleaning (${formatINR(sortedOptions.find((o) => o.title.includes("Emergency"))?.estimated_cost ?? 113100)}) as a permanent fix because similar historical cleaning relapsed within 90 days.`;
+    } else if (lower.includes("rain") || lower.includes("monsoon") || lower.includes("weather")) {
+      answer = `If heavy rainfall hits before structural completion, options taking >${deadlineDays} days risk incomplete curing or trench inundation. Short-duration inlet rehabilitation (${sortedOptions.find((o) => o.title.includes("Inlet Rehab"))?.estimated_duration_days ?? 4}d) or staged phasing reduces monsoon disruption, while Replanning Copilot in Stage 6 can log active weather delays.`;
+    } else if (selectedOption) {
+      answer = `For selected option "${selectedOption.title}": estimated cost is ${formatINR(selectedOption.estimated_cost)}, duration ${selectedOption.estimated_duration_days} days, ${selectedOption.workers_required} workers, and -${Math.round(selectedOption.expected_risk_reduction * 100)}% screening risk reduction. Fit against ${formatINR(budgetLimit)} budget is ${selectedOption.estimated_cost <= budgetLimit ? "FEASIBLE" : "OVER BUDGET by " + formatINR(selectedOption.estimated_cost - budgetLimit)}.`;
+    }
+
+    setCopilotTurns((prev) => [{ question: q, answer, evidenceRefs: refs }, ...prev]);
+    setCopilotInput("");
+  };
+
+  const handleRejectOption = async () => {
+    if (!selectedOption) return;
+    setSubmittingDecision("REJECT");
+    setActionFeedback(null);
+    try {
+      await casesApi.recordDecision(caseId, {
+        intervention_id: selectedOption.intervention_id,
+        decision: "REJECTED",
+        rationale: rationale || `Rejected ${selectedOption.title} under current review`,
+        rejected_reasons: ["Marked non-preferred in Decision Copilot"],
+      });
+      await onRefresh();
+      setActionFeedback({
+        type: "success",
+        text: `Recorded REJECTED decision for "${selectedOption.title}" in backend decision log.`,
+      });
+    } catch (err) {
+      setActionFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to save rejection decision.",
+      });
+    } finally {
+      setSubmittingDecision(null);
+    }
+  };
+
+  const handleAcceptAndCreatePlan = async () => {
+    if (!selectedOption) return;
+    setSubmittingDecision("ACCEPT");
+    setActionFeedback(null);
+    try {
+      await casesApi.recordDecision(caseId, {
+        intervention_id: selectedOption.intervention_id,
+        decision: "ACCEPTED",
+        rationale,
+      });
+      await casesApi.createResolutionPlan(caseId, selectedOption.intervention_id, {
+        rationale,
+        approved_by: "municipal_decision_lead",
+      });
+      await onRefresh();
+      setActionFeedback({
+        type: "success",
+        text: `Accepted "${selectedOption.title}", approved resolution plan, and generated active Work Order.`,
+      });
+      if (onNavigateExecute) {
+        onNavigateExecute();
+      }
+    } catch (err) {
+      setActionFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to persist decision or generate work order.",
+      });
+    } finally {
+      setSubmittingDecision(null);
+    }
   };
 
   return (
-    <div className="flex gap-6 h-full text-slate-200">
-      {/* LEFT: Interventions List & Constraints */}
-      <div className="w-[450px] flex flex-col bg-slate-900/80 backdrop-blur-md border border-slate-800 rounded-xl overflow-hidden shadow-2xl">
-        <div className="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-950">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="w-4 h-4 text-blue-400" />
-            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">Intervention Options</h2>
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#1D4ED8]">
+            <span>Stage 5 · Intervention Simulation &amp; Decision Copilot</span>
+            <ProvenanceBadge truth="MODEL_ESTIMATION" />
           </div>
-          <button 
-            onClick={() => setShowConstraints(!showConstraints)}
-            className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-bold transition-colors border ${showConstraints ? 'bg-blue-600 border-blue-500 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}`}
-          >
-            {showConstraints ? 'Hide Constraints' : 'Adjust Constraints'}
-          </button>
+          <h2 className="text-xl font-bold text-[#111827] mt-1 tracking-tight">
+            Evaluate Eight Candidate Interventions &amp; Authorize Work Order
+          </h2>
+          <p className="text-sm text-[#4B5563] mt-0.5 max-w-3xl">
+            Compare cost, duration, estimated risk reduction, and engineering constraints across all {sortedOptions.length} backend options before persisting an executive decision.
+          </p>
         </div>
 
-        <AnimatePresence>
-          {showConstraints && (
-            <motion.div 
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              className="bg-slate-800/50 border-b border-slate-700 overflow-hidden"
-            >
-               <div className="p-5 space-y-4">
-                 <div>
-                   <label className="flex justify-between text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
-                     <span>Budget Limit</span>
-                     <span className="text-blue-400">{budget ? formatCurrency(budget) : 'Unlimited'}</span>
-                   </label>
-                   <input type="range" min="50000" max="2500000" step="50000" value={budget || 2500000} onChange={e => setBudget(Number(e.target.value))} className="w-full accent-blue-500 h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer" />
-                 </div>
-                 <div className="grid grid-cols-2 gap-4">
-                   <div>
-                     <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">Deadline (Days)</label>
-                     <input type="number" value={deadlineDays} onChange={e => setDeadlineDays(Number(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none" />
-                   </div>
-                   <div>
-                     <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">Labor Force</label>
-                     <input type="number" value={workers} onChange={e => setWorkers(Number(e.target.value))} className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none" />
-                   </div>
-                 </div>
-                 <div className="flex justify-end pt-2">
-                   <button 
-                     onClick={handleApplyConstraints}
-                     className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-4 py-2 rounded flex items-center gap-2"
-                   >
-                     Apply Constraints <CheckCircle2 className="w-3 h-3" />
-                   </button>
-                 </div>
-               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <div className="flex-1 overflow-y-auto p-4 space-y-3 custom-scrollbar">
-          {interventions.map((option) => {
-            const isSelected = selectedIntervention === option.intervention_id;
-            return (
-              <motion.div 
-                key={option.intervention_id}
-                whileHover={{ scale: 1.01 }}
-                whileTap={{ scale: 0.99 }}
-                onClick={() => setSelectedIntervention(option.intervention_id)}
-                className={`cursor-pointer p-4 rounded-xl border transition-all duration-300 ${
-                  isSelected 
-                    ? 'bg-blue-900/20 border-blue-500 shadow-[0_0_15px_rgba(59,130,246,0.15)] ring-1 ring-blue-500/50' 
-                    : 'bg-slate-900 border-slate-800 hover:border-slate-600'
-                }`}
-              >
-                <div className="flex justify-between items-start mb-2">
-                  <h3 className={`font-bold text-sm ${isSelected ? 'text-blue-100' : 'text-slate-300'}`}>{option.title}</h3>
-                  <div className="flex gap-2">
-                    <span className="text-[10px] font-mono bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full border border-slate-700">
-                      {option.estimated_duration_days}d
-                    </span>
-                    <span className="text-[10px] font-mono bg-emerald-900/30 text-emerald-400 px-2 py-0.5 rounded-full border border-emerald-900">
-                      -{(option.expected_risk_reduction * 100).toFixed(0)}%
-                    </span>
-                  </div>
-                </div>
-                <div className="text-xs text-slate-500 line-clamp-2 mb-3">
-                  {option.description}
-                </div>
-                <div className="flex justify-between items-center text-xs font-semibold">
-                  <span className={isSelected ? 'text-blue-300' : 'text-slate-400'}>{formatCurrency(option.estimated_cost)}</span>
-                  <span className="text-slate-500 flex items-center gap-1"><Coins className="w-3 h-3"/> Cost</span>
-                </div>
-              </motion.div>
-            );
-          })}
+        <div className="inline-flex rounded-xl border border-[#DDE2DA] bg-white p-1 shadow-xs">
+          <button
+            type="button"
+            onClick={() => setViewMode("CARDS")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              viewMode === "CARDS" ? "bg-[#111827] text-white" : "text-[#4B5563] hover:text-[#111827]"
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+            Cards
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("TABLE")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              viewMode === "TABLE" ? "bg-[#111827] text-white" : "text-[#4B5563] hover:text-[#111827]"
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
+            Side-by-Side Matrix
+          </button>
         </div>
       </div>
 
-      {/* RIGHT: Time Machine & Simulation Lab */}
-      <div className="flex-1 flex flex-col gap-6 overflow-hidden">
-        
-        {/* Top: Simulation Results / Time Machine */}
-        <div className="flex-1 bg-slate-900/80 backdrop-blur-md border border-slate-800 rounded-xl overflow-hidden flex flex-col shadow-2xl">
-          <div className="p-4 border-b border-slate-800 bg-slate-950 flex justify-between items-center">
-             <div className="flex items-center gap-2">
-               <Activity className="w-5 h-5 text-emerald-400" />
-               <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">Time Machine & Simulation</h2>
-             </div>
-             {isSimulating && (
-               <div className="flex items-center gap-2 text-xs font-mono text-blue-400">
-                 <Loader2 className="w-3 h-3 animate-spin" /> Simulating Parameters...
-               </div>
-             )}
+      {/* Interactive Constraint Bar */}
+      <section className="rounded-2xl border border-[#DDE2DA] bg-white p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sliders className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#111827]">
+              Adjust Operational Constraints
+            </h3>
+            <ProvenanceBadge truth="ASSUMPTION" />
           </div>
-          
-          <div className="flex-1 p-6 overflow-y-auto flex flex-col gap-6">
-            {!simResult && !isSimulating ? (
-              <div className="flex-1 flex items-center justify-center text-slate-500">
-                <p>Select an intervention to run simulation.</p>
-              </div>
-            ) : (
-              <>
-                {/* Feasibility Alert */}
-                <AnimatePresence mode="wait">
-                  {!isFeasible && simResult?.reasons && simResult.reasons.length > 0 && (
-                    <motion.div 
-                      initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }}
-                      className="bg-red-950/40 border border-red-900/50 p-4 rounded-xl flex items-start gap-3"
-                    >
-                      <XCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
-                      <div>
-                        <h4 className="text-red-400 font-bold text-sm mb-1 uppercase tracking-wider">Infeasible under constraints</h4>
-                        <ul className="text-sm text-red-200/80 space-y-1 list-disc pl-4">
-                          {simResult.reasons.map((r: string, i: number) => <li key={i}>{r}</li>)}
-                        </ul>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+          {simResult && (
+            <span className="rounded-md border border-[#99F6E4] bg-[#F0FDFA] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#0F766E]">
+              Live Backend Simulation: {String(simResult.feasibility || "UPDATED")}
+            </span>
+          )}
+        </div>
 
-                {/* Score Cards */}
-                <div className={`grid grid-cols-4 gap-4 transition-opacity duration-300 ${!isFeasible ? 'opacity-50 grayscale-[50%]' : ''}`}>
-                   <div className="bg-slate-950 border border-slate-800 p-4 rounded-xl">
-                     <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Current Risk</div>
-                     <div className="text-2xl font-black text-slate-300">{(simResult?.risk_before * 100).toFixed(0)}</div>
-                   </div>
-                   <div className="bg-slate-950 border border-slate-800 p-4 rounded-xl relative overflow-hidden">
-                     <div className="absolute inset-0 bg-emerald-500/5" />
-                     <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 relative">Risk After</div>
-                     <div className="text-2xl font-black text-emerald-400 relative">
-                       {(simResult?.risk_after * 100).toFixed(0)}
-                       <span className="text-xs font-normal text-emerald-500/70 ml-2">({(simResult?.risk_reduction * 100).toFixed(0)}% drop)</span>
-                     </div>
-                   </div>
-                   <div className="bg-slate-950 border border-slate-800 p-4 rounded-xl">
-                     <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Annual Cost (Base)</div>
-                     <div className="text-2xl font-black text-slate-300">{formatCurrency(simResult?.baseline?.estimated_recurring_cost_per_year || 75000)}</div>
-                   </div>
-                   <div className="bg-slate-950 border border-slate-800 p-4 rounded-xl relative overflow-hidden">
-                     <div className="absolute inset-0 bg-blue-500/5" />
-                     <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2 relative">Intervention Cost</div>
-                     <div className="text-2xl font-black text-blue-400 relative">{formatCurrency(simResult?.cost)}</div>
-                   </div>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-semibold text-[#4B5563] uppercase tracking-wider">
+              Budget Limit (₹)
+            </span>
+            <input
+              type="number"
+              min={100000}
+              step={50000}
+              value={budgetLimit}
+              onChange={(e) => setBudgetLimit(Math.max(50000, Number(e.target.value) || 0))}
+              className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 text-sm font-mono font-semibold text-[#111827] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-semibold text-[#4B5563] uppercase tracking-wider">
+              Deadline Ceiling (Days)
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              value={deadlineDays}
+              onChange={(e) => setDeadlineDays(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 text-sm font-mono font-semibold text-[#111827] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-semibold text-[#4B5563] uppercase tracking-wider">
+              Available Workers
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={availableWorkers}
+              onChange={(e) => setAvailableWorkers(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 text-sm font-mono font-semibold text-[#111827] focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={handleApplyConstraints}
+            disabled={applyingConstraints}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
+          >
+            {applyingConstraints ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Scale className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            Apply &amp; Re-Rank Options
+          </button>
+        </div>
+
+        {constraintError && (
+          <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs text-[#B91C1C]">
+            {constraintError}
+          </div>
+        )}
+      </section>
+
+      {/* Intervention Options View (Cards or Matrix) */}
+      {viewMode === "TABLE" ? (
+        <section className="rounded-2xl border border-[#DDE2DA] bg-white shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#EEF1EC] bg-[#F6F7F4] text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                  <th className="py-3 px-4">Intervention</th>
+                  <th className="py-3 px-3">Est. Cost</th>
+                  <th className="py-3 px-3">Duration</th>
+                  <th className="py-3 px-3">Risk Reduction</th>
+                  <th className="py-3 px-3">Crew</th>
+                  <th className="py-3 px-3">Constraint Fit</th>
+                  <th className="py-3 px-4">Assumptions &amp; Dependencies</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF1EC]">
+                {sortedOptions.map((opt) => {
+                  const isSelected = opt.intervention_id === selectedId;
+                  const fitsBudget = opt.estimated_cost <= budgetLimit;
+                  const fitsTime = opt.estimated_duration_days <= deadlineDays;
+                  const fitsCrew = opt.workers_required <= availableWorkers;
+                  const feasible = fitsBudget && fitsTime && fitsCrew;
+                  return (
+                    <tr
+                      key={opt.intervention_id}
+                      onClick={() => setSelectedId(opt.intervention_id)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected ? "bg-[#EFF4FF]/70" : "hover:bg-[#F6F7F4]/60"
+                      }`}
+                    >
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[#111827]">{opt.title}</div>
+                        <div className="text-[11px] text-[#64748B] line-clamp-1">{opt.description}</div>
+                      </td>
+                      <td className="py-3 px-3 font-mono font-semibold text-[#111827]">
+                        {formatINR(opt.estimated_cost)}
+                      </td>
+                      <td className="py-3 px-3 font-mono text-[#374151]">
+                        {opt.estimated_duration_days}d
+                      </td>
+                      <td className="py-3 px-3 font-mono font-bold text-[#0F766E]">
+                        -{Math.round(opt.expected_risk_reduction * 100)}%
+                      </td>
+                      <td className="py-3 px-3 font-mono text-[#374151]">
+                        {opt.workers_required}
+                      </td>
+                      <td className="py-3 px-3">
+                        <span
+                          className={`inline-flex rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            feasible
+                              ? "bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]"
+                              : "bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]"
+                          }`}
+                        >
+                          {feasible ? "FEASIBLE" : !fitsBudget ? "OVER BUDGET" : !fitsTime ? "OVER DEADLINE" : "CREW CAP"}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-[11px] text-[#4B5563]">
+                        {(opt.assumptions?.[0] as string) || opt.recurrence_outlook || "Requires pre-start drain inspection"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          {sortedOptions.map((opt) => {
+            const isSelected = opt.intervention_id === selectedId;
+            const redPct = Math.round(opt.expected_risk_reduction * 100);
+            const fitsBudget = opt.estimated_cost <= budgetLimit;
+            const fitsTime = opt.estimated_duration_days <= deadlineDays;
+            return (
+              <button
+                key={opt.intervention_id}
+                type="button"
+                onClick={() => setSelectedId(opt.intervention_id)}
+                className={`text-left rounded-2xl border p-4 transition-all cursor-pointer flex flex-col justify-between ${
+                  isSelected
+                    ? "border-[#1D4ED8] bg-[#EFF4FF]/60 ring-2 ring-[#1D4ED8]/20 shadow-sm"
+                    : "border-[#DDE2DA] bg-white hover:border-[#9CA3AF] shadow-xs"
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                      Option #{opt.rank ?? "—"}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                        fitsBudget && fitsTime
+                          ? "bg-[#ECFDF5] text-[#047857]"
+                          : "bg-[#FFFBEB] text-[#B45309]"
+                      }`}
+                    >
+                      {fitsBudget && fitsTime ? "Fits Cap" : !fitsBudget ? "Over ₹ Cap" : "Over Days"}
+                    </span>
+                  </div>
+                  <h4 className="text-sm font-bold text-[#111827] leading-snug">{opt.title}</h4>
+                  <p className="text-xs text-[#4B5563] mt-1 line-clamp-2 leading-relaxed">
+                    {opt.description}
+                  </p>
                 </div>
 
-                {/* Time Machine Chart */}
-                <div className={`flex-1 min-h-[250px] bg-slate-950 border border-slate-800 p-4 rounded-xl flex flex-col transition-opacity duration-300 ${!isFeasible ? 'opacity-50' : ''}`}>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4 flex items-center gap-2">
-                    <Clock className="w-4 h-4" /> 5-Year Risk Projection (Time Machine)
-                  </h3>
-                  <div className="flex-1 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
-                        <XAxis dataKey="year" stroke="#475569" tick={{fill: '#475569', fontSize: 12}} />
-                        <YAxis stroke="#475569" tick={{fill: '#475569', fontSize: 12}} domain={[0, 100]} />
-                        <RechartsTooltip 
-                          contentStyle={{ backgroundColor: '#0f172a', borderColor: '#1e293b', borderRadius: '8px' }}
-                          itemStyle={{ fontSize: '12px', fontWeight: 'bold' }}
-                          labelStyle={{ color: '#94a3b8', marginBottom: '4px' }}
-                        />
-                        <ReferenceLine y={80} stroke="#7f1d1d" strokeDasharray="3 3" label={{ position: 'insideTopLeft', value: 'Critical Threshold', fill: '#ef4444', fontSize: 10 }} />
-                        <Line type="monotone" dataKey="Baseline Risk" stroke="#ef4444" strokeWidth={3} dot={{r: 4, fill: '#ef4444'}} name="Do Nothing Risk" />
-                        {isFeasible && (
-                          <Line type="monotone" dataKey="Intervention Risk" stroke="#10b981" strokeWidth={3} dot={{r: 4, fill: '#10b981'}} name="Mitigated Risk" />
-                        )}
-                      </LineChart>
-                    </ResponsiveContainer>
+                <div className="mt-4 pt-3 border-t border-[#EEF1EC] grid grid-cols-3 gap-1.5 text-[11px]">
+                  <div>
+                    <div className="text-[#64748B] flex items-center gap-0.5">
+                      <IndianRupee className="w-3 h-3" aria-hidden="true" />
+                      Cost
+                    </div>
+                    <div className="font-mono font-bold text-[#111827] mt-0.5">
+                      {formatINR(opt.estimated_cost)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#64748B] flex items-center gap-0.5">
+                      <Clock className="w-3 h-3" aria-hidden="true" />
+                      Dur.
+                    </div>
+                    <div className="font-mono font-bold text-[#111827] mt-0.5">
+                      {opt.estimated_duration_days}d
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#64748B]">Est. Drop</div>
+                    <div className="font-mono font-bold text-[#0F766E] mt-0.5">
+                      -{redPct}%
+                    </div>
                   </div>
                 </div>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Bottom: Decision Copilot */}
-        <div className="h-[280px] bg-slate-900/80 backdrop-blur-md border border-slate-800 rounded-xl flex flex-col overflow-hidden shadow-2xl">
-          <div className="p-3 border-b border-slate-800 bg-slate-950 flex items-center gap-2 justify-between">
-            <div className="flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-purple-400" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">Decision Copilot</h3>
-            </div>
-            <div className="flex gap-2">
-               {isFeasible && simResult && !rejectMode && !acceptMode && (
-                 <>
-                   <button 
-                     onClick={() => setRejectMode(true)}
-                     className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-bold px-4 py-1.5 rounded flex items-center gap-2 transition-colors"
-                   >
-                     Reject <XCircle className="w-3 h-3" />
-                   </button>
-                   <button 
-                     onClick={() => setAcceptMode(true)}
-                     className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-1.5 rounded flex items-center gap-2 transition-colors shadow-lg shadow-emerald-900/20"
-                   >
-                     Accept Option <CheckCircle2 className="w-3 h-3" />
-                   </button>
-                 </>
-               )}
-               {rejectMode && (
-                  <button onClick={() => setRejectMode(false)} className="text-xs text-slate-400 hover:text-slate-200">Cancel Reject</button>
-               )}
-               {acceptMode && (
-                  <button onClick={() => setAcceptMode(false)} className="text-xs text-slate-400 hover:text-slate-200">Cancel</button>
-               )}
-            </div>
-          </div>
-          
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
-            {chatMessages.map((msg, i) => (
-              <motion.div 
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                key={i} 
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-                <div className={`max-w-[80%] rounded-xl p-3 text-sm shadow-md ${
-                  msg.role === 'user' 
-                    ? 'bg-blue-600 text-white rounded-br-none' 
-                    : 'bg-slate-800 border border-slate-700 text-slate-200 rounded-bl-none'
-                }`}>
-                  {msg.text}
-                </div>
-              </motion.div>
-            ))}
-            
-            {rejectMode && (
-              <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-slate-900 p-4 border border-red-900/50 rounded-xl mt-2">
-                 <h4 className="text-xs font-bold text-red-400 mb-3 uppercase tracking-wider">Why are you rejecting this option?</h4>
-                 <form onSubmit={handleRejectSubmit} className="flex flex-col gap-4">
-                   <div className="flex flex-wrap gap-2">
-                     {["Too expensive", "Timeline too long", "Resource constraints", "Policy/Political reasons"].map(reason => {
-                       const isSelected = rejectReasons.includes(reason);
-                       return (
-                         <button
-                           key={reason}
-                           type="button"
-                           onClick={() => setRejectReasons(prev => isSelected ? prev.filter(r => r !== reason) : [...prev, reason])}
-                           className={`px-3 py-1.5 text-xs font-bold rounded-full border transition-colors ${
-                             isSelected ? 'bg-red-600 border-red-500 text-white' : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500'
-                           }`}
-                         >
-                           {reason}
-                         </button>
-                       );
-                     })}
-                   </div>
-                   <div className="flex justify-end mt-2">
-                     <button type="submit" disabled={rejectReasons.length === 0} className="bg-red-600 disabled:bg-slate-800 disabled:text-slate-500 hover:bg-red-500 text-white text-xs px-4 py-2 rounded font-bold">Submit Feedback</button>
-                   </div>
-                 </form>
-              </motion.div>
-            )}
-
-            {acceptMode && (
-               <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-slate-900 p-4 border border-emerald-900/50 rounded-xl mt-2 text-center">
-                 <h4 className="text-sm font-bold text-emerald-400 mb-2 uppercase tracking-wider">Intervention Accepted</h4>
-                 <p className="text-sm text-slate-300 mb-4">Would you like to automatically generate a detailed execution roadmap for this intervention?</p>
-                 <div className="flex justify-center gap-3">
-                   <button 
-                     onClick={() => setAcceptMode(false)}
-                     className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded"
-                   >
-                     Maybe Later
-                   </button>
-                   <button 
-                     onClick={() => onApprove && selectedIntervention && onApprove(selectedIntervention)}
-                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded flex items-center gap-2 shadow-lg shadow-emerald-900/20"
-                   >
-                     Generate Roadmap <Zap className="w-3 h-3" />
-                   </button>
-                 </div>
-               </motion.div>
-            )}
-          </div>
-          
-          <div className="p-2 border-t border-slate-800 bg-slate-900 flex gap-2 overflow-x-auto custom-scrollbar">
-            {["Compare top 2 options", "How can I reduce the cost?", "What if it rains?"].map((suggestion, idx) => (
-              <button 
-                key={idx}
-                onClick={() => setChatInput(suggestion)}
-                className="shrink-0 px-3 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-full text-[10px] text-slate-300 transition-colors whitespace-nowrap"
-              >
-                {suggestion}
               </button>
-            ))}
-          </div>
-          <form onSubmit={handleChat} className="p-3 bg-slate-950/80 flex gap-2 items-center">
-            <input 
-              type="text" 
-              value={chatInput}
-              onChange={e => setChatInput(e.target.value)}
-              placeholder="Ask about parameters, rank, or alternatives..." 
-              className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-sm text-slate-200 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition-all placeholder:text-slate-600"
-            />
-            <button type="submit" disabled={!chatInput.trim()} className="p-2.5 bg-purple-600 disabled:bg-slate-800 disabled:text-slate-500 text-white rounded-lg hover:bg-purple-500 transition-colors">
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
+            );
+          })}
         </div>
+      )}
 
+      {/* Split Workspace: Time Machine Chart (left) + Decision Copilot (right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Selected Option Deep-Dive + 5-Year Time Machine */}
+        <section className="lg:col-span-5 rounded-2xl border border-[#DDE2DA] bg-white p-6 shadow-xs space-y-5">
+          <div className="flex items-start justify-between gap-2 border-b border-[#EEF1EC] pb-3">
+            <div>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#1D4ED8]">
+                Selected Scenario Analysis
+              </span>
+              <h3 className="text-base font-bold text-[#111827] mt-0.5">
+                {selectedOption?.title || "Select an Intervention"}
+              </h3>
+            </div>
+            <ProvenanceBadge truth="MODEL_ESTIMATION" />
+          </div>
+
+          {selectedOption && (
+            <>
+              <div className="grid grid-cols-3 gap-3 text-center">
+                <div className="rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] p-3">
+                  <div className="text-[10px] font-semibold uppercase text-[#64748B]">Est. Cost</div>
+                  <div className="text-sm font-bold font-mono text-[#111827] mt-0.5">
+                    {formatINR(selectedOption.estimated_cost)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] p-3">
+                  <div className="text-[10px] font-semibold uppercase text-[#64748B]">Duration</div>
+                  <div className="text-sm font-bold font-mono text-[#111827] mt-0.5">
+                    <AnimatedNumber value={selectedOption.estimated_duration_days} suffix=" days" />
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA] p-3">
+                  <div className="text-[10px] font-semibold uppercase text-[#0F766E]">Est. Drop</div>
+                  <div className="text-sm font-bold font-mono text-[#0F766E] mt-0.5">
+                    -<AnimatedNumber value={Math.round(selectedOption.expected_risk_reduction * 100)} suffix="%" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="h-[220px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={timeMachineData} margin={{ top: 8, right: 12, left: -10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#EEF1EC" vertical={false} />
+                    <XAxis dataKey="year" tick={{ fill: "#4B5563", fontSize: 11 }} axisLine={{ stroke: "#DDE2DA" }} tickLine={false} />
+                    <YAxis domain={[0, 100]} tick={{ fill: "#4B5563", fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#FFFFFF",
+                        borderColor: "#DDE2DA",
+                        borderRadius: "10px",
+                        fontSize: "12px",
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: "11px" }} />
+                    <Area
+                      type="monotone"
+                      dataKey="doNothingRisk"
+                      name="Do-Nothing Risk %"
+                      stroke="#DC2626"
+                      fill="#FEE2E2"
+                      fillOpacity={0.35}
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="afterInterventionRisk"
+                      name="Post-Intervention Est. %"
+                      stroke="#0F766E"
+                      fill="#CCFBF1"
+                      fillOpacity={0.45}
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="space-y-2 text-xs text-[#4B5563] border-t border-[#EEF1EC] pt-3">
+                <div className="flex items-center gap-2">
+                  <Users className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+                  <span>
+                    Crew Required: <strong className="text-[#111827]">{selectedOption.workers_required} personnel</strong>
+                  </span>
+                </div>
+                {selectedOption.assumptions && selectedOption.assumptions.length > 0 && (
+                  <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB]/60 p-3 text-[11px] text-[#78350F]">
+                    <span className="font-bold uppercase tracking-wider block mb-1">
+                      Explicit Engineering Assumptions
+                    </span>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {selectedOption.assumptions.map((a, idx) => (
+                        <li key={idx}>{String(a)}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Expanded Decision Copilot Workspace */}
+        <section className="lg:col-span-7 rounded-2xl border border-[#DDE2DA] bg-white p-6 shadow-xs space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF1EC] pb-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
+              <h3 className="text-sm font-bold uppercase tracking-wider text-[#111827]">
+                Executive Decision Copilot
+              </h3>
+            </div>
+            <span className="rounded-md border border-[#DDE2DA] bg-[#F6F7F4] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#4B5563]">
+              DETERMINISTIC CASE ANALYZER
+            </span>
+          </div>
+
+          {/* Top 2 Comparison Strip */}
+          {topTwo.length >= 2 && (
+            <div className="rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              {topTwo.map((opt, idx) => (
+                <div key={opt.intervention_id} className="rounded-lg bg-white border border-[#DDE2DA] p-3">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+                    Feasible Candidate #{idx + 1}
+                  </div>
+                  <div className="font-bold text-[#111827] mt-0.5">{opt.title}</div>
+                  <div className="font-mono text-[11px] text-[#374151] mt-1">
+                    {formatINR(opt.estimated_cost)} · {opt.estimated_duration_days}d · -{Math.round(opt.expected_risk_reduction * 100)}% risk
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Copilot Quick Prompts */}
+          <div className="space-y-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+              Ask Case Trade-Off Questions
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {[
+                "Compare top two options",
+                "How can I reduce cost?",
+                "What if it rains?",
+              ].map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => askCopilot(prompt)}
+                  className="rounded-lg border border-[#BFDBFE] bg-[#EFF4FF] hover:bg-[#DBEAFE] px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] transition-colors cursor-pointer"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                askCopilot(copilotInput);
+              }}
+              className="flex gap-2 pt-1"
+            >
+              <input
+                type="text"
+                value={copilotInput}
+                onChange={(e) => setCopilotInput(e.target.value)}
+                placeholder="Ask about cost caps, rain exposure, or selected option constraints..."
+                className="flex-1 rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3.5 py-2 text-xs text-[#111827] placeholder-[#64748B] focus:border-[#1D4ED8] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#111827] hover:bg-[#1F2937] px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                Ask
+              </button>
+            </form>
+          </div>
+
+          {/* Copilot Responses */}
+          {copilotTurns.length > 0 && (
+            <div className="space-y-2.5 max-h-[210px] overflow-y-auto cp-scrollbar pr-1">
+              {copilotTurns.map((turn, idx) => (
+                <div key={idx} className="rounded-xl border border-[#DDE2DA] bg-[#FBFCFA] p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-[#1D4ED8]">Q: {turn.question}</div>
+                  <p className="text-[#1F2937] leading-relaxed">{turn.answer}</p>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {turn.evidenceRefs.map((ref, rIdx) => (
+                      <span
+                        key={rIdx}
+                        className="rounded bg-[#EEF1EC] px-2 py-0.5 font-mono text-[10px] text-[#4B5563]"
+                      >
+                        Ref: {ref}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Executive Decision Persistence Form */}
+          <div className="border-t border-[#EEF1EC] pt-4 space-y-3">
+            <label className="block space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#4B5563]">
+                Decision Rationale (Persisted to Backend Audit)
+              </span>
+              <textarea
+                rows={2}
+                value={rationale}
+                onChange={(e) => setRationale(e.target.value)}
+                className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 text-xs text-[#111827] focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </label>
+
+            {decision?.selected_intervention_id && (
+              <div className="rounded-lg border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 text-[11px] text-[#374151] flex items-center gap-2">
+                <ShieldAlert className="w-3.5 h-3.5 text-[#0F766E] shrink-0" aria-hidden="true" />
+                <span>
+                  Currently persisted decision:{" "}
+                  <strong className="text-[#111827]">
+                    {sortedOptions.find((o) => o.intervention_id === decision.selected_intervention_id)?.title ||
+                      decision.selected_intervention_id}
+                  </strong>
+                </span>
+              </div>
+            )}
+
+            {actionFeedback && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs flex items-center gap-2 ${
+                  actionFeedback.type === "success"
+                    ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+                    : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+                }`}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{actionFeedback.text}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleRejectOption}
+                disabled={submittingDecision !== null || !selectedOption}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#FECACA] bg-white hover:bg-[#FEF2F2] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-[#B91C1C] transition-colors cursor-pointer"
+              >
+                {submittingDecision === "REJECT" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                Reject Option
+              </button>
+
+              <button
+                type="button"
+                onClick={handleAcceptAndCreatePlan}
+                disabled={submittingDecision !== null || !selectedOption}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] disabled:opacity-50 px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
+              >
+                {submittingDecision === "ACCEPT" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                Accept &amp; Generate Work Order
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   );

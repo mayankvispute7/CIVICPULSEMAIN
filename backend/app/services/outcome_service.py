@@ -30,6 +30,10 @@ class OutcomeService:
     def __init__(self, db: Session):
         self.db = db
 
+    def _resolve_case(self, case_id: str) -> Optional[FailureCase]:
+        from app.services.failure_analysis_service import FailureAnalysisService
+        return FailureAnalysisService(self.db).get_case(case_id)
+
     def record_outcome(
         self,
         case_id: str,
@@ -43,22 +47,23 @@ class OutcomeService:
         spatial_impact: Optional[dict] = None,
         notes: Optional[str] = None,
     ) -> Optional[OutcomeObservation]:
-        """Record a real-world outcome observation."""
-        case = self.db.query(FailureCase).filter(FailureCase.case_id == case_id).first()
+        """Record a real-world or simulated outcome observation."""
+        case = self._resolve_case(case_id)
         if not case:
             return None
 
-        # If no work_order provided, find the most recently completed one
+        resolved_case_id = case.case_id
+
+        # If no work_order provided, find the most recent one for the case
         if not work_order_id:
             wo = self.db.query(WorkOrder).filter(
-                WorkOrder.case_id == case_id,
-                WorkOrder.status == "COMPLETED"
-            ).order_by(WorkOrder.actual_end.desc()).first()
+                WorkOrder.case_id == resolved_case_id,
+            ).order_by(WorkOrder.created_at.desc()).first()
             if wo:
                 work_order_id = wo.work_order_id
 
         outcome = OutcomeObservation(
-            case_id=case_id,
+            case_id=resolved_case_id,
             work_order_id=work_order_id,
             observed_at=observed_at,
             status=status,
@@ -68,7 +73,7 @@ class OutcomeService:
             complaints_during_event=complaints_during_event,
             spatial_impact=spatial_impact or {},
             notes=notes,
-            data_truth=DataTruth.EVIDENCE.value,
+            data_truth=(trigger_event_details or {}).get("data_truth", DataTruth.SYNTHETIC_DATA.value),
         )
         self.db.add(outcome)
         self.db.flush()
@@ -76,17 +81,18 @@ class OutcomeService:
         # Update case status if resolved
         if status == OutcomeStatus.IMPROVED.value and complaints_during_event == 0:
             case.status = CaseStatus.CLOSED.value
-            
+
         # Automatically run prediction vs reality comparison
-        self._compare_predictions(case_id, outcome)
+        self._compare_predictions(resolved_case_id, outcome)
 
         self.db.commit()
-        
-        # Automatically update the site memory
-        from .learning_service import LearningService
-        ls = LearningService(self.db)
-        ls.update_site_memory(case.site_id)
-        self.db.commit()
+
+        # Automatically update site memory when site_id exists
+        if case.site_id:
+            from .learning_service import LearningService
+            ls = LearningService(self.db)
+            ls.update_site_memory(case.site_id)
+            self.db.commit()
 
         return outcome
 
@@ -159,11 +165,15 @@ class OutcomeService:
                         self.db.add(comp)
 
     def get_outcomes(self, case_id: str) -> list[OutcomeObservation]:
+        case = self._resolve_case(case_id)
+        resolved_id = case.case_id if case else case_id
         return self.db.query(OutcomeObservation).filter(
-            OutcomeObservation.case_id == case_id
+            OutcomeObservation.case_id == resolved_id
         ).order_by(OutcomeObservation.observed_at.desc()).all()
 
     def get_comparisons(self, case_id: str) -> list[PredictionRealityComparison]:
+        case = self._resolve_case(case_id)
+        resolved_id = case.case_id if case else case_id
         return self.db.query(PredictionRealityComparison).filter(
-            PredictionRealityComparison.case_id == case_id
+            PredictionRealityComparison.case_id == resolved_id
         ).order_by(PredictionRealityComparison.comparison_date.desc()).all()

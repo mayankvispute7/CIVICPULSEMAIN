@@ -1,202 +1,466 @@
-import { useState } from "react";
-import { TrendingDown, Loader2, CloudRain, CheckCircle2, AlertTriangle, CloudLightning } from "lucide-react";
-import { OutcomeResponse, WorkOrderResponse } from "@/types/api";
-import { useMutation } from "@tanstack/react-query";
-import { outcomesApi } from "@/services/api";
-import { motion, AnimatePresence } from "framer-motion";
-import { format } from "date-fns";
+"use client";
 
-export function OutcomeView({ 
-  outcome, 
+import { useState } from "react";
+import {
+  CloudLightning,
+  CheckCircle2,
+  AlertTriangle,
+  ArrowRight,
+  Database,
+  Loader2,
+  TrendingDown,
+  Clock,
+  Info,
+} from "lucide-react";
+import {
+  HistoricalIncidentResponse,
+  OutcomeResponse,
+  PredictionRealityResponse,
+  VerificationResponse,
+  WorkOrderResponse,
+} from "@/types/api";
+import { outcomesApi } from "@/services/api/outcomes";
+import { AnimatedNumber, ProvenanceBadge } from "./CasePrimitives";
+
+const SIMULATED_TRIGGERS = [
+  {
+    id: "Monsoon 2026 - Phase 1",
+    label: "Monsoon 2026 — Phase 1",
+    rainfallMmHr: 48,
+    summary: "Simulated sustained 48 mm/hr monsoon spell across Baner-Aundh catchment.",
+  },
+  {
+    id: "Cyclone Warning (Red Alert)",
+    label: "Cyclone Warning — Red Alert",
+    rainfallMmHr: 85,
+    summary: "Simulated extreme 85 mm/hr cyclone outer-band squall stress test.",
+  },
+  {
+    id: "Unseasonal Heavy Downpour",
+    label: "Unseasonal Heavy Downpour",
+    rainfallMmHr: 62,
+    summary: "Simulated sudden 62 mm/hr pre-monsoon cloudburst with high debris load.",
+  },
+];
+
+export function OutcomeView({
   caseId,
   workOrder,
-  onLogged
-}: { 
-  outcome?: OutcomeResponse,
-  caseId: string,
-  workOrder?: WorkOrderResponse,
-  onLogged?: () => void
+  verification,
+  outcome,
+  outcomes = [],
+  comparisons = [],
+  history = [],
+  baselineComplaints = 188,
+  onRefresh,
+  onNavigateMemory,
+}: {
+  caseId: string;
+  workOrder?: WorkOrderResponse;
+  verification?: VerificationResponse;
+  outcome?: OutcomeResponse;
+  outcomes?: OutcomeResponse[];
+  comparisons?: PredictionRealityResponse[];
+  history?: HistoricalIncidentResponse[];
+  baselineComplaints?: number;
+  onRefresh: () => Promise<void> | void;
+  onNavigateMemory?: () => void;
 }) {
-  const [triggerEvent, setTriggerEvent] = useState("Monsoon 2026 Phase 1");
-  
-  const submitOutcomeMutation = useMutation({
-    mutationFn: async () => {
+  const [trigger, setTrigger] = useState<string>(SIMULATED_TRIGGERS[0].id);
+  const [status, setStatus] = useState<"IMPROVED" | "UNCHANGED" | "RECURRENCE" | "INCONCLUSIVE">(
+    "IMPROVED"
+  );
+  const [complaintsObserved, setComplaintsObserved] = useState<number>(4);
+  const [notes, setNotes] = useState<string>(
+    "Post-intervention drainage discharge maintained kerb clearance during simulated rainfall stress."
+  );
+
+  const [submitting, setSubmitting] = useState(false);
+  const [savingMemory, setSavingMemory] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
+    null
+  );
+
+  const selectedTriggerMeta =
+    SIMULATED_TRIGGERS.find((t) => t.id === trigger) || SIMULATED_TRIGGERS[0];
+
+  const allOutcomes = outcomes.length > 0 ? outcomes : outcome ? [outcome] : [];
+  const latestOutcome = allOutcomes[0];
+  const latestComp = comparisons[0];
+
+  const handleLogObservation = async () => {
+    setSubmitting(true);
+    setFeedback(null);
+    try {
       await outcomesApi.logOutcome({
         case_id: caseId,
         work_order_id: workOrder?.work_order_id,
         observed_at: new Date().toISOString(),
-        status: "IMPROVED",
-        trigger_event: triggerEvent,
+        status,
+        trigger_event: trigger,
         trigger_event_details: {
-          rainfall_mm_per_hr: 45,
-          duration_hours: 3
+          simulated: true,
+          source: "CIVIC_PULSE_TRIGGER_SIMULATOR",
+          rainfall_mm_per_hr: selectedTriggerMeta.rainfallMmHr,
         },
         observed_conditions: {
-          before_complaints: 12,
-          after_complaints: 0,
-          waterlogging_duration_mins: 15
+          before_complaints: baselineComplaints,
+          after_complaints: complaintsObserved,
         },
-        complaints_during_event: 0,
-        notes: "Post-intervention monitoring shows no severe waterlogging during peak monsoon burst."
+        complaints_during_event: complaintsObserved,
+        notes,
       });
-    },
-    onSuccess: () => {
-      if (onLogged) onLogged();
+      await onRefresh();
+      setFeedback({
+        type: "success",
+        text: `Logged simulated "${trigger}" observation (${status}) and updated prediction-vs-reality comparison.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Observation failed to log. Check backend response.",
+      });
+    } finally {
+      setSubmitting(false);
     }
-  });
-
-  const isSubmitting = submitOutcomeMutation.isPending;
-
-  const handleSimulateObservation = () => {
-    submitOutcomeMutation.mutate();
   };
 
+  const handleSaveToMemory = async () => {
+    setSavingMemory(true);
+    setFeedback(null);
+    try {
+      const mem = await outcomesApi.saveCaseToMemory(caseId, {
+        reviewer: "municipal_lead_engineer",
+        notes: notes || "Saved after verification and impact outcome review.",
+      });
+      await onRefresh();
+      setFeedback({
+        type: "success",
+        text: mem.verified
+          ? `Saved as VERIFIED record (${mem.memory.memory_id.slice(0, 8)}…) in Infrastructure Memory.`
+          : `Saved as UNVERIFIED provisional entry (${mem.verification_status}). Approve Stage 7 verification to mark VERIFIED.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to save case to Infrastructure Memory.",
+      });
+    } finally {
+      setSavingMemory(false);
+    }
+  };
+
+  const beforeAfterPctDrop =
+    latestOutcome && baselineComplaints > 0
+      ? Math.max(
+          0,
+          Math.round(
+            ((baselineComplaints - (latestOutcome.complaints_during_event ?? 0)) /
+              baselineComplaints) *
+              100
+          )
+        )
+      : null;
+
   return (
-    <div className="flex flex-col gap-6 h-full max-w-5xl mx-auto w-full">
-      <div className="bg-slate-900/80 backdrop-blur-sm border border-slate-800 rounded-xl p-8 shadow-xl">
-        
-        <div className="flex justify-between items-start mb-8">
-          <div>
-            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-400 mb-1">Impact Analysis</h2>
-            <h3 className="text-2xl font-black text-slate-100">Did It Work?</h3>
-            <p className="text-slate-500 mt-2">Correlating post-intervention real-world telemetry with the original predicted baseline.</p>
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#1D4ED8]">
+            <span>Stage 8 · Impact Analysis &amp; Outcome Monitoring</span>
+            <ProvenanceBadge truth={latestOutcome?.data_truth || "MODEL_ESTIMATION"} />
           </div>
-          {outcome && (
-            <div className="px-4 py-2 bg-emerald-900/30 text-emerald-400 border border-emerald-800 rounded-full font-bold uppercase tracking-wider text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" /> Validated: {outcome.status}
-            </div>
+          <h2 className="text-xl font-bold text-[#111827] mt-1 tracking-tight">
+            Simulated Trigger Stress Testing &amp; Predicted-vs-Observed Tracking
+          </h2>
+          <p className="text-sm text-[#4B5563] mt-0.5 max-w-3xl">
+            Evaluate post-intervention performance against a selected weather stress trigger, inspect prediction-versus-reality variance, and promote verified resolutions into Institutional Memory.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSaveToMemory}
+            disabled={savingMemory || allOutcomes.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#0D9488] disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
+          >
+            {savingMemory ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Database className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            Save to Infrastructure Memory
+          </button>
+
+          {onNavigateMemory && (
+            <button
+              type="button"
+              onClick={onNavigateMemory}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DDE2DA] bg-white hover:bg-[#F6F7F4] px-4 py-2 text-xs font-semibold text-[#111827] cursor-pointer"
+            >
+              Open Memory
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
           )}
         </div>
-        
-        {outcome ? (
-          <div className="space-y-8">
-             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex gap-4">
-                <div className="flex-1 bg-slate-950/50 border border-slate-800 p-6 rounded-xl text-center relative overflow-hidden group">
-                   <div className="absolute inset-0 bg-red-500/5 opacity-0 group-hover:opacity-100 transition-opacity" />
-                   <div className="text-sm font-bold uppercase tracking-wider text-slate-500 mb-4">Historical Baseline</div>
-                   <div className="text-5xl font-black text-slate-200 mb-2">{outcome.observed_conditions?.before_complaints || 0}</div>
-                   <div className="text-xs text-slate-500">Peak Complaints</div>
-                </div>
-                
-                <div className="flex-1 bg-slate-950/50 border border-blue-900/50 p-6 rounded-xl text-center relative overflow-hidden group shadow-[0_0_20px_rgba(59,130,246,0.1)]">
-                   <div className="absolute top-0 left-0 w-full h-1 bg-blue-500" />
-                   <div className="absolute inset-0 bg-blue-500/5 opacity-0 group-hover:opacity-100 transition-opacity" />
-                   
-                   <div className="text-sm font-bold uppercase tracking-wider text-blue-400 mb-4 flex justify-center items-center gap-2">
-                     <CloudLightning className="w-4 h-4" /> {outcome.trigger_event}
-                   </div>
-                   
-                   <div className="text-5xl font-black text-blue-400 flex items-center justify-center gap-4 mb-2">
-                      {outcome.observed_conditions?.after_complaints || 0}
-                      <TrendingDown className="w-8 h-8 text-blue-500" />
-                   </div>
-                   <div className="text-xs text-slate-400">Complaints Logged</div>
-                </div>
-             </motion.div>
-             
-             <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: 0.1 }} className="bg-slate-950/30 p-6 rounded-xl border border-slate-800 flex items-start gap-6">
-                <div className="p-4 bg-emerald-500/10 rounded-xl shrink-0">
-                   <CloudRain className="w-8 h-8 text-emerald-500" />
-                </div>
-                <div className="flex-1">
-                   <h4 className="text-lg font-bold text-slate-200 mb-2">Observation Notes</h4>
-                   <p className="text-slate-400 text-sm leading-relaxed mb-4">{outcome.notes}</p>
-                   
-                   <div className="grid grid-cols-2 gap-4">
-                     <div className="bg-slate-900 p-3 rounded-lg border border-slate-800">
-                       <div className="text-xs text-slate-500 uppercase font-bold mb-1">Observed On</div>
-                       <div className="text-sm text-slate-300 font-mono">{format(new Date(outcome.observed_at), 'MMM d, yyyy - HH:mm')}</div>
-                     </div>
-                     <div className="bg-slate-900 p-3 rounded-lg border border-slate-800">
-                       <div className="text-xs text-slate-500 uppercase font-bold mb-1">Data Truth Level</div>
-                       <div className="text-sm text-blue-400 font-mono">{outcome.data_truth}</div>
-                     </div>
-                   </div>
-                </div>
-             </motion.div>
-          </div>
-        ) : (
-          <div className="flex flex-col items-center justify-center py-20 text-center border-2 border-dashed border-slate-800 rounded-xl bg-slate-900/30">
-            {isSubmitting ? (
-              <>
-                <Loader2 className="w-12 h-12 animate-spin text-blue-500 mb-4" />
-                <h3 className="text-xl font-bold text-slate-300 mb-2">Compiling Telemetry...</h3>
-                <p className="text-slate-500 text-sm max-w-sm">Correlating recent rainfall events with incoming complaints and IoT sensor data.</p>
-              </>
-            ) : (
-              <>
-                <CloudRain className="w-12 h-12 text-slate-600 mb-4" />
-                <h3 className="text-xl font-bold text-slate-300 mb-2">Waiting for Trigger Event</h3>
-                <p className="text-slate-500 text-sm max-w-md mb-6">
-                  The true test of the intervention happens during the next significant weather event.
-                </p>
-                
-                <div className="w-full max-w-xs mb-8">
-                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2 text-left">Select Simulation Trigger</label>
-                  <select 
-                    value={triggerEvent}
-                    onChange={(e) => setTriggerEvent(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-sm text-slate-200 outline-none focus:border-blue-500"
-                  >
-                    <option value="Monsoon 2026 Phase 1">Monsoon 2026 - Phase 1</option>
-                    <option value="Cyclone Warning (Red Alert)">Cyclone Warning (Red Alert)</option>
-                    <option value="Unseasonal Heavy Downpour">Unseasonal Heavy Downpour</option>
-                  </select>
-                </div>
-                <button 
-                  onClick={handleSimulateObservation}
-                  disabled={isSubmitting}
-                  className="px-6 py-3 bg-blue-600 hover:bg-blue-500 disabled:bg-blue-800 text-white font-bold rounded-lg transition-colors flex items-center justify-center gap-2 shadow-lg shadow-blue-900/20"
-                >
-                  {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-white" />}
-                  {isSubmitting ? "Compiling Telemetry..." : "Fast-Forward & Log Observation"}
-                </button>
-                {submitOutcomeMutation.isError && (
-                  <div className="mt-4 p-3 bg-red-950/30 border border-red-900/50 rounded-lg flex items-center justify-center gap-2 text-red-400 text-sm">
-                    <AlertTriangle className="w-4 h-4 text-red-500" /> Observation failed to log. Please try again.
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
+      </div>
 
-        {/* Complaint Lifecycle visualization */}
-        {outcome && (
-          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="mt-8 pt-8 border-t border-slate-800">
-             <h3 className="text-sm font-bold uppercase tracking-wider text-slate-400 mb-6 flex items-center gap-2">
-               Incident Lifecycle Trace
-             </h3>
-             <div className="relative flex justify-between items-center px-4">
-                <div className="absolute left-8 right-8 top-4 h-0.5 bg-slate-800 z-0"></div>
-                <div className="absolute left-8 right-[20%] top-4 h-0.5 bg-blue-500 z-0"></div>
-                
-                {[
-                  { title: "Ingested", detail: "Multi-modal clustering", done: true },
-                  { title: "Investigated", detail: "Failure fingerprint mapped", done: true },
-                  { title: "Planned", detail: "Constraint-based simulation", done: true },
-                  { title: "Executed", detail: "Verified by field telemetry", done: true },
-                  { title: "Validated", detail: "Real-world outcome proven", done: true }
-                ].map((step, idx) => (
-                  <div key={idx} className="relative z-10 flex flex-col items-center group w-24">
-                     <div className={`w-8 h-8 rounded-full border-4 flex items-center justify-center bg-slate-900 transition-colors ${step.done ? 'border-blue-500 text-blue-500' : 'border-slate-700 text-slate-600'}`}>
-                        {step.done ? <CheckCircle2 className="w-4 h-4" /> : <div className="w-2 h-2 rounded-full bg-slate-700"></div>}
-                     </div>
-                     <div className="mt-3 text-center">
-                        <div className={`text-xs font-bold uppercase tracking-wider ${step.done ? 'text-slate-300' : 'text-slate-500'}`}>{step.title}</div>
-                        <div className="text-[9px] text-slate-500 mt-1 opacity-0 group-hover:opacity-100 transition-opacity absolute w-32 -left-4">{step.detail}</div>
-                     </div>
+      {/* Explicit Simulated Weather Notice */}
+      <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E] flex items-start gap-2.5">
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+        <div>
+          <strong className="text-[#78350F]">Simulated Trigger Environment: </strong>
+          Selecting Monsoon 2026, Cyclone Red Alert, or Heavy Downpour executes a controlled scenario trigger and logs a time-stamped outcome observation—not live meteorological telemetry.
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs flex items-center gap-2 ${
+            feedback.type === "success"
+              ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]"
+              : "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+          }`}
+        >
+          <Info className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* Split Workspace: Log Observation Form (left) + Before/After & Prediction Comparison (right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Simulation Trigger & Observation Form */}
+        <section className="lg:col-span-6 rounded-2xl border border-[#DDE2DA] bg-white p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-[#EEF1EC] pb-3">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-[#111827] flex items-center gap-2">
+              <CloudLightning className="w-4 h-4 text-[#B45309]" aria-hidden="true" />
+              Trigger Simulation &amp; Log Observation
+            </h3>
+            <span className="rounded bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 font-mono text-[10px] font-bold text-[#B45309]">
+              SIMULATED TRIGGER
+            </span>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <div>
+              <span className="font-semibold text-[#374151] block mb-1.5">Select Simulation Trigger</span>
+              <div className="grid grid-cols-1 gap-2">
+                {SIMULATED_TRIGGERS.map((item) => {
+                  const active = trigger === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTrigger(item.id)}
+                      className={`text-left rounded-xl border p-3 transition-colors cursor-pointer ${
+                        active
+                          ? "border-[#1D4ED8] bg-[#EFF4FF]"
+                          : "border-[#DDE2DA] bg-[#F6F7F4]/60 hover:bg-[#F6F7F4]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-[#111827]">{item.label}</span>
+                        <span className="font-mono text-[11px] font-semibold text-[#1D4ED8]">
+                          {item.rainfallMmHr} mm/hr
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#4B5563] mt-0.5">{item.summary}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Observed Outcome Status</span>
+                <select
+                  value={status}
+                  onChange={(e) =>
+                    setStatus(
+                      e.target.value as "IMPROVED" | "UNCHANGED" | "RECURRENCE" | "INCONCLUSIVE"
+                    )
+                  }
+                  className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 text-xs text-[#111827] focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  <option value="IMPROVED">IMPROVED — Effective relief</option>
+                  <option value="UNCHANGED">UNCHANGED — Minor residual pooling</option>
+                  <option value="RECURRENCE">RECURRENCE — Flooding returned</option>
+                  <option value="INCONCLUSIVE">INCONCLUSIVE — Needs additional rain cycle</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="font-semibold text-[#374151]">Complaints During Trigger</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={complaintsObserved}
+                  onChange={(e) => setComplaintsObserved(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 font-mono text-xs text-[#111827] focus:border-[#1D4ED8] focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <span className="font-semibold text-[#374151]">Field Observation Summary</span>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3 py-2 text-xs text-[#111827] focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </label>
+
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={handleLogObservation}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#111827] hover:bg-[#1F2937] disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-white transition-colors cursor-pointer"
+            >
+              {submitting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              Fast-Forward &amp; Log Observation
+            </button>
+          </div>
+        </section>
+
+        {/* Before/After & Predicted Baseline vs Observed */}
+        <section className="lg:col-span-6 rounded-2xl border border-[#DDE2DA] bg-white p-6 shadow-xs space-y-5">
+          <div className="flex items-center justify-between border-b border-[#EEF1EC] pb-3">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-[#111827] flex items-center gap-2">
+              <TrendingDown className="w-4 h-4 text-[#0F766E]" aria-hidden="true" />
+              Before / After &amp; Predicted Baseline Comparison
+            </h3>
+            <ProvenanceBadge truth={latestOutcome ? "EVIDENCE" : "MODEL_ESTIMATION"} />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] p-4">
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">Before Intervention</div>
+              <div className="text-2xl font-bold text-[#111827] mt-1 tabular-nums">
+                <AnimatedNumber value={baselineComplaints} />
+              </div>
+              <div className="text-[11px] text-[#4B5563] mt-0.5">
+                Baseline complaints · {history.length} prior relapses
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA] p-4">
+              <div className="text-[10px] font-bold uppercase text-[#0F766E]">
+                Post-Trigger Observed
+              </div>
+              <div className="text-2xl font-bold text-[#111827] mt-1 tabular-nums">
+                {latestOutcome ? (
+                  <AnimatedNumber value={latestOutcome.complaints_during_event ?? 0} />
+                ) : (
+                  "—"
+                )}
+              </div>
+              <div className="text-[11px] text-[#0F766E] font-medium mt-0.5">
+                {latestOutcome ? `Status: ${latestOutcome.status}` : "Log trigger observation first"}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF4FF] p-4">
+              <div className="text-[10px] font-bold uppercase text-[#1D4ED8]">
+                Burden Reduction
+              </div>
+              <div className="text-2xl font-bold text-[#1D4ED8] mt-1 tabular-nums">
+                {beforeAfterPctDrop !== null ? (
+                  <AnimatedNumber value={beforeAfterPctDrop} suffix="%" />
+                ) : (
+                  "—"
+                )}
+              </div>
+              <div className="text-[11px] text-[#1E40AF] mt-0.5">
+                Verification: {verification?.status || "NOT VERIFIED"}
+              </div>
+            </div>
+          </div>
+
+          {/* Prediction Reality Calibration Row */}
+          {latestComp && (
+            <div className="rounded-xl border border-[#DDE2DA] bg-[#FBFCFA] p-4 text-xs space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold uppercase tracking-wider text-[#374151] text-[10px]">
+                  Prediction-vs-Reality Audit ({latestComp.predicted_metric})
+                </span>
+                <span className="rounded bg-[#EFF4FF] border border-[#BFDBFE] px-2 py-0.5 font-mono text-[10px] font-bold text-[#1D4ED8]">
+                  {latestComp.comparison_result}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-4 font-mono text-[11px] text-[#4B5563]">
+                <span>Predicted Metric: <strong className="text-[#111827]">{latestComp.predicted_value}</strong></span>
+                <span>Observed Value: <strong className="text-[#111827]">{latestComp.observed_value ?? "—"}</strong></span>
+                {latestComp.error !== undefined && (
+                  <span>Variance: <strong className="text-[#0F766E]">{latestComp.error}</strong></span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Observation History Log */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-[#374151] flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#64748B]" aria-hidden="true" />
+                Recorded Observation History ({allOutcomes.length})
+              </span>
+            </div>
+
+            {allOutcomes.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#DDE2DA] bg-[#F6F7F4] p-5 text-center text-xs text-[#64748B]">
+                No observations logged yet. Choose a trigger on the left and click <strong>Fast-Forward &amp; Log Observation</strong>.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[260px] overflow-y-auto cp-scrollbar pr-1">
+                {allOutcomes.map((obs) => (
+                  <div
+                    key={obs.outcome_id}
+                    className="rounded-xl border border-[#DDE2DA] bg-[#F6F7F4]/60 p-3.5 text-xs space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-[#111827]">
+                        {obs.trigger_event || "Recorded Observation"}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                            obs.status === "IMPROVED"
+                              ? "bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]"
+                              : "bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]"
+                          }`}
+                        >
+                          {obs.status}
+                        </span>
+                        <ProvenanceBadge truth={obs.data_truth} />
+                      </div>
+                    </div>
+                    <p className="text-[#4B5563]">{obs.notes}</p>
+                    <div className="font-mono text-[10px] text-[#64748B] flex flex-wrap gap-3 pt-0.5">
+                      <span>Complaints during event: {obs.complaints_during_event}</span>
+                      <span>
+                        Logged:{" "}
+                        {new Date(obs.observed_at).toLocaleString("en-IN", {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })}
+                      </span>
+                    </div>
                   </div>
                 ))}
-             </div>
-          </motion.div>
-        )}
+              </div>
+            )}
+          </div>
+        </section>
       </div>
     </div>
   );
 }
-
-// Inline icon component since it wasn't imported from lucide-react above
-const Play = ({ className }: { className?: string }) => (
-  <svg className={className} xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-);

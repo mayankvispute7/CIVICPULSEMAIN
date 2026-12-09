@@ -2,8 +2,10 @@
 Main FastAPI application entrypoint.
 """
 from datetime import datetime
+from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.db.database import engine, Base
@@ -99,6 +101,10 @@ for pfx in [settings.API_V1_STR, ""]:
     app.include_router(analysis.router, prefix=pfx)
     app.include_router(execution.router, prefix=pfx)
     app.include_router(outcomes.router, prefix=pfx)
+
+uploads_dir = Path(__file__).resolve().parents[1] / "uploads"
+uploads_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
 
 if __name__ == "__main__":
     import uvicorn

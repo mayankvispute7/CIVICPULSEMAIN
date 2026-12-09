@@ -2,42 +2,63 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { clustersApi } from "@/services/api";
+import { computeSituationSummary } from "@/lib/clusterMetrics";
+
+const nf = new Intl.NumberFormat("en-US");
 
 export function SituationHeader() {
-  const { data } = useQuery({
-    queryKey: ['clusters'],
+  const { data, isLoading } = useQuery({
+    queryKey: ["clusters"],
     queryFn: () => clustersApi.getClusters(),
   });
 
-  const total = data?.total || 0;
-  
-  // Calculate total complaints and high priority complaints from severity_distribution
-  const totalComplaints = data?.clusters?.reduce((sum, c) => sum + c.complaint_count, 0) || 0;
-  const highRiskClusters = data?.clusters?.filter(c => 
-    (c.confidence >= 0.7) && 
-    ((c.severity_distribution?.HIGH || 0) > 0 || (c.severity_distribution?.CRITICAL || 0) > 0)
-  ).length || 0;
+  const summary = computeSituationSummary(data?.clusters, data?.total);
 
   return (
-    <div className="p-4 sm:p-6 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 flex justify-between items-center z-10 shrink-0">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight uppercase">Infrastructure Situation</h1>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">Real-time intelligence overlay on satellite map.</p>
+    <header className="px-4 sm:px-6 py-3.5 border-b border-[#DDE2DA] bg-white flex flex-col md:flex-row md:items-center md:justify-between gap-3 shrink-0 z-20">
+      <div className="min-w-0">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="text-lg sm:text-xl font-bold text-[#111827] tracking-tight">
+            Infrastructure Situation
+          </h1>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#DDE2DA] bg-[#F6F7F4] px-2.5 py-0.5 text-[11px] font-medium text-[#4B5563]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#1D4ED8]" aria-hidden="true" />
+            Hybrid Geospatial Intelligence
+          </span>
+        </div>
+        <p className="text-xs sm:text-sm text-[#64748B] mt-0.5 truncate">
+          Clustered municipal failure hotspots across Pune wards with OpenStreetMap road &amp; locality labels.
+        </p>
       </div>
-      <div className="flex gap-4">
-        <div className="bg-gray-50 dark:bg-gray-800 px-4 py-2 rounded-lg border border-gray-200 dark:border-gray-700">
-          <span className="text-xs uppercase font-semibold text-gray-500 block mb-1">Complaints</span>
-          <span className="text-lg font-bold text-gray-900 dark:text-white">{!data ? '--' : totalComplaints}</span>
+
+      <div className="flex items-stretch gap-2.5 sm:gap-3 shrink-0">
+        <div className="rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3.5 py-2 min-w-[108px]">
+          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Complaints
+          </span>
+          <span className="mt-0.5 block text-lg font-bold text-[#111827] tabular-nums">
+            {isLoading ? "…" : nf.format(summary.totalClusteredComplaints)}
+          </span>
         </div>
-        <div className="bg-gray-50 dark:bg-gray-800 px-4 py-2 rounded-lg border border-gray-200 dark:border-gray-700">
-          <span className="text-xs uppercase font-semibold text-gray-500 block mb-1">Failure Clusters</span>
-          <span className="text-lg font-bold text-gray-900 dark:text-white">{total === 0 && !data ? '--' : total}</span>
+
+        <div className="rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] px-3.5 py-2 min-w-[118px]">
+          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
+            Failure Clusters
+          </span>
+          <span className="mt-0.5 block text-lg font-bold text-[#111827] tabular-nums">
+            {isLoading ? "…" : nf.format(summary.totalClusters)}
+          </span>
         </div>
-        <div className="bg-gray-50 dark:bg-gray-800 px-4 py-2 rounded-lg border border-gray-200 dark:border-gray-700">
-          <span className="text-xs uppercase font-semibold text-gray-500 block mb-1">High Risk Clusters</span>
-          <span className="text-lg font-bold text-red-600 dark:text-red-400">{total === 0 && !data ? '--' : highRiskClusters}</span>
+
+        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 min-w-[126px]">
+          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#991B1B]">
+            High Risk Clusters
+          </span>
+          <span className="mt-0.5 block text-lg font-bold text-[#B91C1C] tabular-nums">
+            {isLoading ? "…" : nf.format(summary.highRiskClusters)}
+          </span>
         </div>
       </div>
-    </div>
+    </header>
   );
 }

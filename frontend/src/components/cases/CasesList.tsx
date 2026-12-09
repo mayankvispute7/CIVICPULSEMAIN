@@ -1,108 +1,142 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { casesApi } from "@/services/api";
+import { useState, useMemo } from "react";
 import Link from "next/link";
-import { AlertCircle, Activity, ChevronRight, CheckCircle2, Clock } from "lucide-react";
-import { format } from "date-fns";
+import { useQuery } from "@tanstack/react-query";
+import { Search, ArrowRight, FolderKanban, AlertCircle, Loader2 } from "lucide-react";
+import { casesApi } from "@/services/api/cases";
+import { ProvenanceBadge, resolveCanonicalCaseTitle } from "./CasePrimitives";
 
-export default function CasesList() {
+export function CasesList() {
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+
   const { data, isLoading, error } = useQuery({
-    queryKey: ['cases'],
-    queryFn: () => casesApi.getCases(),
+    queryKey: ["cases-list"],
+    queryFn: () => casesApi.getCases(0, 100),
   });
+
+  const cases = useMemo(() => data?.cases || [], [data]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return cases.filter((c) => {
+      const displayTitle = resolveCanonicalCaseTitle(c.title, c.failure_type).toLowerCase();
+      const matchesQ =
+        !q ||
+        displayTitle.includes(q) ||
+        (c.failure_type || "").toLowerCase().includes(q) ||
+        (c.impact_summary || "").toLowerCase().includes(q);
+      const matchesStatus = statusFilter === "ALL" || c.status === statusFilter;
+      return matchesQ && matchesStatus;
+    });
+  }, [cases, search, statusFilter]);
 
   if (isLoading) {
     return (
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm p-6 text-center text-gray-500 py-12 animate-pulse">
-        Loading cases...
+      <div className="py-20 flex flex-col items-center justify-center text-[#64748B]">
+        <Loader2 className="w-6 h-6 animate-spin text-[#1D4ED8] mb-2" aria-hidden="true" />
+        <span className="text-xs font-medium">Loading failure cases…</span>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 p-6 rounded-xl">
-        Error loading cases: {(error as Error).message}
-      </div>
-    );
-  }
-
-  if (!data?.cases || data.cases.length === 0) {
-    return (
-      <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm p-12 text-center">
-        <AlertCircle className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-        <h3 className="text-lg font-medium text-gray-900 dark:text-white">No Failure Cases Found</h3>
-        <p className="text-gray-500 mt-2">Cases are generated from high-confidence complaint clusters.</p>
-        <Link href="/situation" className="inline-block mt-4 text-blue-600 hover:underline">
-          Go to Situation Center
-        </Link>
+      <div className="rounded-2xl border border-[#FECACA] bg-[#FEF2F2] p-6 text-xs text-[#B91C1C] flex items-center gap-2">
+        <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span>Failed to load cases: {error instanceof Error ? error.message : "Backend error"}</span>
       </div>
     );
   }
 
   return (
-    <div className="bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 shadow-sm overflow-hidden">
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="bg-gray-50 dark:bg-gray-800/50 border-b border-gray-200 dark:border-gray-800 text-xs uppercase tracking-wider text-gray-500 dark:text-gray-400">
-              <th className="p-4 font-semibold">Case Title</th>
-              <th className="p-4 font-semibold">Type</th>
-              <th className="p-4 font-semibold">Status</th>
-              <th className="p-4 font-semibold">Confidence</th>
-              <th className="p-4 font-semibold text-right">Action</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
-            {data.cases.map((fc) => (
-              <tr key={fc.case_id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
-                <td className="p-4">
-                  <div className="font-semibold text-gray-900 dark:text-white">{fc.title}</div>
-                  <div className="text-xs text-gray-500 mt-1">{fc.case_id}</div>
-                </td>
-                <td className="p-4">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 border border-blue-200 dark:border-blue-800">
-                    <Activity className="w-3.5 h-3.5" />
-                    {fc.failure_type.replace(/_/g, ' ')}
-                  </span>
-                </td>
-                <td className="p-4">
-                  <div className="flex items-center gap-2 text-sm">
-                    {fc.status === 'INVESTIGATING' ? (
-                      <Clock className="w-4 h-4 text-amber-500" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-green-500" />
-                    )}
-                    <span className="text-gray-700 dark:text-gray-300 capitalize">{fc.status.toLowerCase()}</span>
-                  </div>
-                </td>
-                <td className="p-4">
-                  <div className="flex items-center gap-2">
-                    <div className="w-16 h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
-                      <div 
-                        className={`h-full rounded-full ${fc.confidence > 0.8 ? 'bg-red-500' : 'bg-amber-500'}`}
-                        style={{ width: `${fc.confidence * 100}%` }}
-                      />
-                    </div>
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                      {(fc.confidence * 100).toFixed(0)}%
-                    </span>
-                  </div>
-                </td>
-                <td className="p-4 text-right">
-                  <Link 
-                    href={`/cases/${fc.case_id}`}
-                    className="inline-flex items-center gap-1 text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
-                  >
-                    View Case <ChevronRight className="w-4 h-4" />
-                  </Link>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="space-y-5">
+      {/* Filter & Search Bar */}
+      <div className="rounded-2xl border border-[#DDE2DA] bg-white p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search
+            className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter cases by corridor, failure type, or summary..."
+            className="w-full rounded-xl border border-[#DDE2DA] bg-[#F6F7F4] pl-9 pr-3 py-2 text-xs text-[#111827] placeholder-[#64748B] focus:border-[#1D4ED8] focus:outline-none"
+          />
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {["ALL", "OPEN", "IN_PROGRESS", "RESOLVED"].map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                statusFilter === st
+                  ? "bg-[#111827] text-white"
+                  : "border border-[#DDE2DA] bg-[#F6F7F4] text-[#4B5563] hover:text-[#111827]"
+              }`}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
       </div>
+
+      {/* Case Grid */}
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[#DDE2DA] bg-white p-10 text-center space-y-2">
+          <FolderKanban className="w-8 h-8 text-[#94A3B8] mx-auto" aria-hidden="true" />
+          <p className="text-sm font-semibold text-[#111827]">No matching failure cases</p>
+          <p className="text-xs text-[#64748B]">
+            Adjust filters or open a cluster directly from the Situation Map to investigate a corridor.
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filtered.map((c) => {
+            const title = resolveCanonicalCaseTitle(c.title, c.failure_type);
+            return (
+              <Link
+                key={c.case_id}
+                href={`/cases/${c.cluster_id || c.case_id}`}
+                className="group rounded-2xl border border-[#DDE2DA] bg-white hover:border-[#1D4ED8] p-5 shadow-xs transition-all flex flex-col justify-between space-y-4"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="rounded border border-[#BFDBFE] bg-[#EFF4FF] px-2 py-0.5 font-mono text-[10px] font-bold text-[#1D4ED8] uppercase">
+                      {c.failure_type}
+                    </span>
+                    <ProvenanceBadge truth={c.data_truth} />
+                  </div>
+                  <h3 className="text-base font-bold text-[#111827] group-hover:text-[#1D4ED8] transition-colors">
+                    {title}
+                  </h3>
+                  {c.impact_summary && (
+                    <p className="text-xs text-[#4B5563] line-clamp-2 leading-relaxed">
+                      {c.impact_summary}
+                    </p>
+                  )}
+                </div>
+
+                <div className="pt-3 border-t border-[#EEF1EC] flex items-center justify-between text-xs">
+                  <div className="font-mono text-[11px] text-[#64748B]">
+                    Conf: <strong className="text-[#111827]">{Math.round((c.confidence || 0) * 100)}%</strong>{" "}
+                    · Recurrences: <strong className="text-[#B45309]">{c.recurrence_count}</strong>
+                  </div>
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#1D4ED8]">
+                    Open
+                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
+                  </span>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

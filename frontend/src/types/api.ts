@@ -696,6 +696,7 @@ export interface CaseCompleteResponse {
   evidence: EvidenceResponse[];
   failure_hypothesis: HypothesisResponse[];
   history?: HistoryResponse;
+  prediction?: Record<string, any>;
   predictions: PredictionResponse[];
   approach_research: ReferenceCaseResponse[];
   constraints?: ConstraintResponse;
@@ -706,8 +707,13 @@ export interface CaseCompleteResponse {
   roadmap?: ResolutionPlanResponse;
   work_order?: WorkOrderResponse;
   tasks: TaskResponse[];
+  replan_events?: ReplanEventResponse[];
+  execution_events?: ExecutionEventResponse[];
   field_evidence: FieldEvidenceResponse[];
   verification?: VerificationResponse;
   outcome?: OutcomeResponse;
+  outcomes?: OutcomeResponse[];
+  comparisons?: PredictionRealityResponse[];
+  learnings?: LearningRecordResponse[];
   memory?: InfrastructureMemoryResponse;
 }

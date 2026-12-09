@@ -1,5 +1,6 @@
 """Router for outcome tracking and infrastructure memory."""
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Body, Query
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
@@ -58,6 +59,82 @@ def get_case_learnings(case_id: str, db: Session = Depends(get_db)):
     """Get learning records for a case."""
     service = LearningService(db)
     return service.get_learnings(case_id)
+
+@router.post("/cases/{case_id}/memory/save")
+def save_case_to_memory(
+    case_id: str,
+    payload: Optional[dict] = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    """Save verified case knowledge into Infrastructure Memory."""
+    service = LearningService(db)
+    try:
+        result = service.save_verified_memory(
+            case_id=case_id,
+            reviewer=(payload or {}).get("reviewer", "municipal_engineer"),
+            notes=(payload or {}).get("notes"),
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/memory/search")
+def search_infrastructure_memory(
+    q: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    """Search stored Infrastructure Memory records across sites and cases."""
+    service = LearningService(db)
+    return {"results": service.search_memories(q)}
+
+
+@router.post("/cases/{case_id}/learnings", response_model=LearningRecordResponse)
+def create_case_learning(
+    case_id: str,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+):
+    """Create a candidate or investigator-authored lesson for What Did We Learn?"""
+    service = LearningService(db)
+    title = payload.get("title")
+    description = payload.get("description", "")
+    if not title:
+        raise HTTPException(status_code=400, detail="Lesson title is required")
+    record = service.create_lesson(
+        case_id=case_id,
+        title=title,
+        description=description,
+        intervention_type=payload.get("intervention_type"),
+        recommendations=payload.get("recommendations", []),
+        evidence_ids=payload.get("evidence_ids", []),
+        data_truth=payload.get("data_truth", "MODEL_ESTIMATION"),
+        learning_type=payload.get("learning_type", "proposed_lesson"),
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Case not found")
+    return record
+
+
+@router.patch("/learnings/{learning_id}", response_model=LearningRecordResponse)
+def review_case_learning(
+    learning_id: str,
+    payload: dict = Body(...),
+    db: Session = Depends(get_db),
+):
+    """Approve, reject, or edit a lesson learned."""
+    service = LearningService(db)
+    record = service.review_lesson(
+        learning_id=learning_id,
+        action=payload.get("action", "EDIT"),
+        title=payload.get("title"),
+        description=payload.get("description"),
+        recommendations=payload.get("recommendations"),
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Learning record not found")
+    return record
+
 
 @router.get("/sites/{site_id}/memory", response_model=InfrastructureMemoryResponse)
 def get_infrastructure_memory(site_id: str, db: Session = Depends(get_db)):
